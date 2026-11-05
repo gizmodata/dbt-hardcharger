@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-11-05
+
+### Changed
+
+- Require `adbc-driver-hardcharger` 2.3.0 (on the Chargewire ADBC driver 2.2.0); CI tests the
+  driver built from its v2.3.0 release commit.
+- A dbt run that connects to a stopped GizmoData Cloud cluster now waits while the cluster
+  starts again, instead of failing: the driver retries the server's `server_resuming` answer
+  (503 with `Retry-After`), sign-in included, for up to 600 seconds.
+
+### Fixed
+
+- From the driver: when the server replaces a lost session (an idle eviction, or
+  `session_ended` with `token_expired` or `idle_in_transaction`), the new session gets the
+  connection's settings and session/query tags again instead of the server's defaults. dbt's
+  own connections set none of these; a Python model's own `adbc_driver_hardcharger` connection
+  that calls `set_setting()` or `set_query_tag()` keeps them.
+
 ## [2.1.0] - 2026-10-29
 
 ### Changed
