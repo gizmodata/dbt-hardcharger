@@ -622,7 +622,7 @@ class HardchargerAdapter(adapter_cls):
                 cursor.close()
             clean_name = table_name.replace('"', "")
             local_db.register(view_name=clean_name, python_object=arrow_table)
-            return _DuckDBDataFrame(relation=local_db.query(query=f"SELECT * FROM '{clean_name}'"))
+            return _DuckDBDataFrame(relation=local_db.view(view_name=clean_name))
 
         # Write compiled code to a temp file and load as module
         mod_file = tempfile.NamedTemporaryFile(suffix=".py", delete=False)

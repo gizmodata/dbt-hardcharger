@@ -375,6 +375,27 @@ Seeds are read by DuckDB's CSV reader on the dbt machine and bulk-ingested: empt
 and `delimiter` work as in other adapters, and it is much faster than dbt's default batches of
 `INSERT`s.
 
+## Reading external sources
+
+Set `config.meta.external_location` on a source to read files through `source()`. Hardcharger
+reads the files on the server using its filesystem or object storage credentials.
+
+```yaml
+sources:
+  - name: sales
+    config:
+      meta:
+        external_location: "read_parquet('s3://bucket/sales/{name}/**/*.parquet', hive_partitioning=true)"
+    tables:
+      - name: orders
+```
+
+`{{ source('sales', 'orders') }}` expands to the `read_parquet(...)` call with `orders` in
+the path. A location can also be a bare file path. Templates accept `{name}`, `{identifier}`,
+`{schema}`, and `{database}`. Set the same key on an individual table to override the source
+default. Configure `loaded_at_field` and freshness thresholds to run `dbt source freshness`
+against the files.
+
 ## 📤 External files written by the server
 
 `materialized='external'` writes a model to Parquet, CSV or JSON files with DuckDB's `COPY`, and

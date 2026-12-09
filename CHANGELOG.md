@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-08
+
+### Added
+
+- Read external files through dbt sources with `meta.external_location`. Source and table
+  locations support file paths, table functions and placeholders for the source name,
+  identifier, schema and database. Table settings override source defaults, and
+  `dbt source freshness` can query the files using a configured `loaded_at_field`.
+  [Issue #2](https://github.com/gizmodata/dbt-hardcharger/issues/2)
+
 ## [2.2.0] - 2026-11-05
 
 ### Changed
