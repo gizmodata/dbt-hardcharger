@@ -5,4 +5,7 @@ This product includes software developed at GizmoData LLC (https://gizmodata.com
 
 Portions derived from gizmodata/dbt-gizmosql (Apache License 2.0, Copyright GizmoData LLC).
 
+The incremental MERGE macros include code adapted from dbt-duckdb 1.11.1
+(https://github.com/duckdb/dbt-duckdb), licensed under Apache License 2.0.
+
 Hardcharger and GizmoData are trademarks of GizmoData LLC.

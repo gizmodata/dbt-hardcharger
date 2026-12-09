@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from string import Template
 from typing import Any, Self
 
 from dbt.adapters.base.relation import BaseRelation, Policy
@@ -32,24 +33,37 @@ class HardchargerRelation(BaseRelation):
     def create_from(
         cls, quoting: HasQuoting, relation_config: RelationConfig, **kwargs: Any
     ) -> Self:
-        # dbt merges source and table meta on the parsed source node, with the table winning.
-        if (
-            relation_config.resource_type == "source"
-            and "external_location" in relation_config.meta
-        ):
-            template = relation_config.meta["external_location"]
+        if relation_config.resource_type != "source":
+            return super().create_from(quoting=quoting, relation_config=relation_config, **kwargs)
+        # dbt merges source and table settings first. dbt-duckdb gives direct config
+        # properties precedence over meta when both spellings are used.
+        options = {**relation_config.meta, **getattr(relation_config.config, "extra", {})}
+        if "external_location" in options:
+            template = options["external_location"]
             if not isinstance(template, str) or not template.strip():
                 raise CompilationError(
                     msg=f"{relation_config.name}: external_location must be a nonempty string"
                 )
+            values = {
+                "name": relation_config.name,
+                "identifier": relation_config.identifier,
+                "schema": relation_config.schema,
+                "database": relation_config.database,
+                "tags": getattr(relation_config, "tags", []),
+                **options,
+            }
+            formatter = options.get("formatter", "newstyle")
             try:
-                location = template.format(
-                    name=relation_config.name,
-                    identifier=relation_config.identifier,
-                    schema=relation_config.schema,
-                    database=relation_config.database,
-                ).strip()
-            except (KeyError, IndexError, ValueError, AttributeError) as exc:
+                if formatter == "newstyle":
+                    location = template.format_map(values)
+                elif formatter == "oldstyle":
+                    location = template % values
+                elif formatter == "template":
+                    location = Template(template=template).substitute(**values)
+                else:
+                    raise ValueError(f"unknown formatter {formatter!r}")
+                location = location.strip()
+            except (KeyError, IndexError, ValueError, AttributeError, TypeError) as exc:
                 raise CompilationError(
                     msg=f"Invalid external_location for source {relation_config.name}: {exc}"
                 ) from exc

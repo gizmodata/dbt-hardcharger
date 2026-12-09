@@ -208,3 +208,53 @@ class TestDuckLakeConstraints:
             fetch="all",
         )
         assert nullability == [("id", "NO"), ("name", "YES"), ("amount", "YES")]
+
+
+class TestDuckLakeLayout:
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def dbt_profile_target(hardcharger_server, ducklake_catalog):
+        # Models target an attached catalog from a connection whose default is native DuckDB.
+        return hardcharger_server.profile()
+
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def models():
+        return {
+            "partitioned.sql": """
+{{ config(database='lake', materialized='incremental', unique_key='id',
+          partition_by='id', sort_by=['val']) }}
+select 3 as id, 5 as val
+""",
+            "sorted_python.py": """
+import pyarrow as pa
+
+def model(dbt, session):
+    dbt.config(database='lake', materialized='table', partitioned_by=['id'], sorted_by='val')
+    batch = pa.record_batch(data={'id': [3], 'val': [5]})
+    return pa.RecordBatchReader.from_batches(schema=batch.schema, batches=[batch])
+""",
+        }
+
+    def test_physical_layout_survives_rebuilds(self, project):
+        for args in (["run"], ["run"], ["run", "--full-refresh"]):
+            results = run_dbt(args=args)
+            for result in results:
+                name = result.node.alias
+                target = result.node.relation_name
+                assert project.run_sql(sql=f"select * from {target}", fetch="all") == [(3, 5)]
+                meta = "__ducklake_metadata_lake"
+                ddl = project.run_sql(
+                    sql=f"""
+                    select pc.transform, se.expression
+                    from {meta}.ducklake_table t
+                    join {meta}.ducklake_schema s using (schema_id)
+                    join {meta}.ducklake_partition_column pc using (table_id)
+                    join {meta}.ducklake_sort_expression se using (table_id)
+                    where t.table_name='{name}' and s.schema_name='{result.node.schema}'
+                      and t.end_snapshot is null and s.end_snapshot is null
+                    """,
+                    fetch="one",
+                )
+                assert ddl[0] == "identity"
+                assert ddl[1].strip('"') == "val"

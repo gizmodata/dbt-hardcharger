@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-08
+
+### Added
+
+- Incremental MERGE supports conditional updates and inserts, update expressions, custom
+  matched and unmatched actions, join columns, and returning columns. Append models can
+  filter incoming rows with `incremental_predicates`.
+- DuckLake SQL and Python tables can set partition keys and sort columns before their first
+  write, including on full refresh. The same options apply to incremental models.
+- SQL models can use `materialized='table_function'` and take parameters from downstream
+  `ref()` calls.
+- External sources support direct `config.external_location`, custom formatting values, and
+  dbt-duckdb's `oldstyle` and `template` formatters.
+
 ## [2.3.0] - 2026-12-08
 
 ### Added
