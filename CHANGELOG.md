@@ -15,6 +15,21 @@ All notable changes to this project are documented here. The format follows
   identifier, schema and database. Table settings override source defaults, and
   `dbt source freshness` can query the files using a configured `loaded_at_field`.
   [Issue #2](https://github.com/gizmodata/dbt-hardcharger/issues/2)
+- Accept direct `config.external_location`, custom formatting values, and dbt-duckdb's
+  `oldstyle` and `template` source formatters.
+- Incremental MERGE supports conditional updates and inserts, update expressions, custom
+  matched and unmatched actions, join columns, and returning columns. Append models can
+  filter incoming rows with `incremental_predicates`.
+- DuckLake SQL and Python tables can set partition keys and sort columns before their first
+  write, including on full refresh. The same options apply to incremental models.
+- SQL models can use `materialized='table_function'` and take parameters from downstream
+  `ref()` calls.
+
+### Changed
+
+- Seed CSVs use DuckDB's relation API to export Arrow data without an extra row copy.
+- Class- and session-scoped adapter test fixtures use static methods when they need no
+  instance state.
 
 ## [2.2.0] - 2026-11-05
 

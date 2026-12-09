@@ -74,7 +74,8 @@ class TestValidateConnectionHardcharger(BaseValidateConnection):
 
 class TestDocsGenerateHardcharger(BaseDocsGenerate):
     @pytest.fixture(scope="class")
-    def expected_catalog(self, project):
+    @staticmethod
+    def expected_catalog(project):
         return base_expected_catalog(
             project,
             role=None,
@@ -89,7 +90,8 @@ class TestDocsGenerateHardcharger(BaseDocsGenerate):
 
 class TestDocsGenReferencesHardcharger(BaseDocsGenReferences):
     @pytest.fixture(scope="class")
-    def expected_catalog(self, project):
+    @staticmethod
+    def expected_catalog(project):
         return expected_references_catalog(
             project,
             role=None,

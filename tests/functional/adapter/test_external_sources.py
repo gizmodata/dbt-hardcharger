@@ -72,3 +72,35 @@ def model(dbt, session):
             "orders": "pass",
             "archived": "pass",
         }
+
+
+class TestDuckDBSourceFormatters:
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def models():
+        return {
+            "sources.yml": """
+version: 2
+sources:
+  - name: catalog
+    config:
+      external_location: "range({n})"
+    tables:
+      - name: one
+        config: {n: 1}
+      - name: two
+        config: {external_location: "range(%(n)d)", formatter: oldstyle, n: 2}
+      - name: three
+        config: {external_location: "range(${n})", formatter: template, n: 3}
+""",
+            "counts.sql": """
+select (select count(*) from {{ source('catalog', 'one') }}) as a,
+       (select count(*) from {{ source('catalog', 'two') }}) as b,
+       (select count(*) from {{ source('catalog', 'three') }}) as c
+""",
+        }
+
+    def test_formats_and_custom_source_properties(self, project):
+        run_dbt(args=["run"])
+        table = relation_from_name(adapter=project.adapter, name="counts")
+        assert project.run_sql(sql=f"select * from {table}", fetch="one") == (1, 2, 3)

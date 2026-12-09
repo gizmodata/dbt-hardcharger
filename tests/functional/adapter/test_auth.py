@@ -66,7 +66,8 @@ def issue_token(server) -> str:
 
 class WhoAmI:
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {"whoami.sql": WHOAMI_SQL}
 
 
@@ -135,7 +136,8 @@ def plain_server(tmp_path_factory, server_home):
 
 class TestPlainHttp(WhoAmI):
     @pytest.fixture(scope="class")
-    def dbt_profile_target(self, plain_server):
+    @staticmethod
+    def dbt_profile_target(plain_server):
         # No database: the adapter asks the server for its current catalog ("memory").
         return plain_server.profile(database=None)
 
@@ -162,7 +164,8 @@ def test_tls_against_a_plain_http_server_is_refused(plain_server):
 
 class TestToken(WhoAmI):
     @pytest.fixture(scope="class")
-    def dbt_profile_target(self, hardcharger_server):
+    @staticmethod
+    def dbt_profile_target(hardcharger_server):
         return hardcharger_server.profile(
             user=None, password=None, auth_type="token", token=issue_token(hardcharger_server)
         )
@@ -207,7 +210,8 @@ def mtls_server(tmp_path_factory, server_home, certificates):
 
 class TestClientCertificate(WhoAmI):
     @pytest.fixture(scope="class")
-    def dbt_profile_target(self, mtls_server, certificates):
+    @staticmethod
+    def dbt_profile_target(mtls_server, certificates):
         return mtls_server.profile(
             user=None,
             password=None,
@@ -296,11 +300,13 @@ def fake_browser(code: str, sign_in_log: pathlib.Path) -> str:
 
 class TestBrowserSignIn(WhoAmI):
     @pytest.fixture(scope="class")
-    def sign_in_log(self, tmp_path_factory) -> pathlib.Path:
+    @staticmethod
+    def sign_in_log(tmp_path_factory) -> pathlib.Path:
         return tmp_path_factory.mktemp("browser") / "sign-ins.log"
 
     @pytest.fixture(scope="class")
-    def dbt_profile_target(self, oauth_server, sign_in_log):
+    @staticmethod
+    def dbt_profile_target(oauth_server, sign_in_log):
         return oauth_server.profile(
             user=None,
             password=None,

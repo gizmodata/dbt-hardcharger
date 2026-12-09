@@ -51,7 +51,8 @@ class TestPythonRemoteSQLPushdown:
     """
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "big_upstream.sql": BIG_UPSTREAM_SQL,
             "joe_rows.py": PY_REMOTE_SQL_MODEL,
@@ -185,7 +186,8 @@ class TestPythonRecordBatches:
     """
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "batch_upstream.sql": BATCH_UPSTREAM_SQL,
             "single_batch.py": PY_RECORD_BATCH_MODEL,
@@ -272,7 +274,8 @@ def model(dbt, session):
 
 class TestPythonIncrementalRecordBatches:
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "incremental_upstream.sql": INCREMENTAL_UPSTREAM_SQL,
             "incremental_batches.py": PY_INCREMENTAL_BATCHES_MODEL,
@@ -367,7 +370,8 @@ def model(dbt, session):
 
 class TestPythonStreamFromExternalSource:
     @pytest.fixture(scope="class")
-    def project_config_update(self, hardcharger_server):
+    @staticmethod
+    def project_config_update(hardcharger_server):
         return {
             "models": {
                 "+meta": {
@@ -380,7 +384,8 @@ class TestPythonStreamFromExternalSource:
         }
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "source_rows.sql": SOURCE_ROWS_SQL,
             "closed_source_reader.py": PY_CLOSED_SOURCE_READER_MODEL,

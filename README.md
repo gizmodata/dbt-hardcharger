@@ -368,6 +368,34 @@ updates, and inserted rows use the target's defaults (or NULL) for omitted colum
 `append_new_columns` or `sync_all_columns` to apply schema changes, or `fail` to reject them.
 `full_refresh=False` still prevents `--full-refresh` from rebuilding a historical model.
 
+## Incremental model options
+
+SQL and Python incremental models accept dbt-duckdb's MERGE settings. For example, this
+configuration updates an existing order only when the incoming record is newer and inserts
+new orders only when they are active.
+
+```sql
+{{ config(
+    materialized='incremental',
+    incremental_strategy='merge',
+    unique_key='order_id',
+    merge_update_condition='DBT_INTERNAL_SOURCE.updated_at > DBT_INTERNAL_DEST.updated_at',
+    merge_insert_condition='DBT_INTERNAL_SOURCE.active'
+) }}
+```
+
+Use `merge_update_set_expressions` for per-column assignments. Use `merge_clauses` for ordered
+`when_matched` and `when_not_matched` actions, including deletes. `merge_on_using_columns`
+selects join keys, and `merge_returning_columns` adds SQL `RETURNING` on native DuckDB tables.
+Append models accept `incremental_predicates` to filter rows from the incoming batch.
+
+## Table functions
+
+A SQL model with `{{ config(materialized='table_function', parameters=['minimum_amount']) }}`
+can reference `minimum_amount` in its query. Call it from another model with
+`select * from {{ ref('orders_above') }}(100)`. Omit `parameters` for a zero-argument function
+and call it with `()`.
+
 ## 🌱 Seeds
 
 Seeds are read by DuckDB's CSV reader on the dbt machine and bulk-ingested: empty fields become
@@ -395,6 +423,12 @@ the path. A location can also be a bare file path. Templates accept `{name}`, `{
 `{schema}`, and `{database}`. Set the same key on an individual table to override the source
 default. Configure `loaded_at_field` and freshness thresholds to run `dbt source freshness`
 against the files.
+
+Projects can also set `external_location` directly under `config`. Direct config properties
+take precedence over the merged metadata. Templates can reference custom properties, for
+example `{region}`. The default formatter uses braces. Set `formatter: oldstyle` to use
+`%(name)s` or `formatter: template` to use `${name}`. These forms also allow literal braces
+in a table function's SQL arguments.
 
 ## 📤 External files written by the server
 
@@ -447,6 +481,12 @@ builds there. dbt-hardcharger finds DuckLake catalogs in `duckdb_databases()` an
 what DuckLake doesn't support: it replaces relations without `DROP ... CASCADE`, creates only
 `NOT NULL` contract constraints (the others, and the `indexes` config, are skipped with a
 warning; `warn_unsupported: false` silences one), so a shared `schema.yml` still builds.
+
+Set `partitioned_by` (alias `partition_by`) and/or `sorted_by` (alias `sort_by`) on SQL or
+Python table and incremental models to control physical layout. For example,
+`{{ config(materialized='table', partitioned_by=['day(event_time)'], sorted_by=['order_id']) }}`
+creates an empty DuckLake table, applies the layout, and then loads the rows. A full refresh
+reapplies the configuration. Normal incremental writes use the existing layout.
 
 DuckLake holds its metadata transaction open, with its Postgres session idle, for the whole of
 a write, and a streamed Python model result keeps it open while the *source* produces its

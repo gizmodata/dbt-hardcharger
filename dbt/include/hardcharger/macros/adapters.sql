@@ -65,6 +65,7 @@
       {{ get_assert_columns_equivalent(compiled_code) }}
     {% endif %}
     {%- set sql_header = config.get('sql_header', none) -%}
+    {% set layout = hardcharger_layout_statements(relation=relation, temporary=temporary) %}
 
     {{ sql_header if sql_header is not none }}
 
@@ -73,9 +74,14 @@
   {% if contract_config.enforced and not temporary %}
     {#-- DuckDB doesnt support constraints on temp tables --#}
     {{ get_table_columns_and_constraints() }} ;
+    {% for ddl in layout %}{{ ddl }};{% endfor %}
     insert into {{ relation }} {{ get_column_names() }} (
       {{ get_select_subquery(compiled_code) }}
     );
+  {% elif layout %}
+    as select * from ({{ compiled_code }}) as model_rows limit 0;
+    {% for ddl in layout %}{{ ddl }};{% endfor %}
+    insert into {{ relation }} by name {{ compiled_code }};
   {% else %}
     as (
       {{ compiled_code }}
@@ -113,26 +119,27 @@ def materialize(df, con):
         raise ValueError(f"Cannot materialize type {type(df)}")
 
     # Drop existing table and create via ADBC ingest
-    _schema = '{{ relation.schema }}'
-    schema_name = None if _schema in ('None', '') else _schema
+    schema_name = {{ (relation.schema or '') | tojson }} or None
+    catalog_name = {{ (relation.database or '') | tojson }} or None
     cursor = con.cursor()
     try:
-        cursor.execute('DROP TABLE IF EXISTS {{ relation }}')
-        if isinstance(arrow_data, pa.Table) and arrow_data.num_rows == 0:
-            # ADBC ingest fails on empty tables; create from schema with the
-            # column types a non-empty ingest would have produced
+        cursor.execute(operation={{ ('DROP TABLE IF EXISTS ' ~ relation) | tojson }})
+        layout = {{ hardcharger_layout_statements(relation=relation, temporary=temporary) | tojson }}
+        empty = isinstance(arrow_data, pa.Table) and arrow_data.num_rows == 0
+        if layout or empty:
             from dbt.adapters.hardcharger.impl import duckdb_column_definitions
             col_defs = duckdb_column_definitions(schema=arrow_data.schema)
-            if schema_name:
-                cursor.execute(f'CREATE TABLE "{schema_name}"."{{ relation.identifier }}" ({col_defs})')
-            else:
-                cursor.execute(f'CREATE TABLE "{{ relation.identifier }}" ({col_defs})')
-        else:
+            target_sql = {{ relation.render() | tojson }}
+            cursor.execute(operation=f'CREATE TABLE {target_sql} ({col_defs})')
+            for ddl in layout:
+                cursor.execute(operation=ddl)
+        if not empty:
             cursor.adbc_ingest(
-                table_name='{{ relation.identifier }}',
+                table_name={{ relation.identifier | tojson }},
                 data=arrow_data,
-                mode='create',
+                mode='append' if layout else 'create',
                 db_schema_name=schema_name,
+                catalog_name=catalog_name,
             )
     finally:
         cursor.close()
@@ -275,7 +282,9 @@ def materialize(df, con):
 {% macro hardcharger__get_incremental_append_sql(arg_dict) -%}
   {%- set dest_cols_csv = get_quoted_csv(arg_dict['dest_columns'] | map(attribute='name')) -%}
   insert into {{ arg_dict['target_relation'] }} by name
-  (select {{ dest_cols_csv }} from {{ arg_dict['temp_relation'] }})
+  (select {{ dest_cols_csv }} from {{ arg_dict['temp_relation'] }}
+   {%- set predicates = hardcharger_string_list(raw=arg_dict.get('incremental_predicates'), field_name='incremental_predicates') -%}
+   {% if predicates %} where ({{ predicates | join(') and (') }}){% endif %})
 {%- endmacro %}
 
 {% macro location_exists(location) -%}
@@ -447,51 +456,6 @@ def materialize(df, con):
 {% macro hardcharger__load_csv_rows(model, agate_table) %}
   {% do hardcharger__load_seed_csv(model) %}
   {{ return("-- seed loaded via DuckDB CSV reader + ADBC bulk ingest") }}
-{% endmacro %}
-
-{% macro hardcharger__get_merge_sql(target, source, unique_key, dest_columns, incremental_predicates=none) -%}
-    {%- set predicates = [] if incremental_predicates is none else [] + incremental_predicates -%}
-    {%- set merge_update_columns = config.get('merge_update_columns') -%}
-    {%- set merge_exclude_columns = config.get('merge_exclude_columns') -%}
-    {%- set sql_header = config.get('sql_header', none) -%}
-    {%- set dest_cols_csv = get_quoted_csv(dest_columns | map(attribute="name")) -%}
-
-    {% if unique_key %}
-        {% if unique_key is sequence and unique_key is not mapping and unique_key is not string %}
-            {% for key in unique_key %}
-                {% do predicates.append("DBT_INTERNAL_SOURCE." ~ key ~ " = DBT_INTERNAL_DEST." ~ key) %}
-            {% endfor %}
-        {% else %}
-            {% do predicates.append("DBT_INTERNAL_SOURCE." ~ unique_key ~ " = DBT_INTERNAL_DEST." ~ unique_key) %}
-        {% endif %}
-    {% else %}
-        {% do predicates.append('FALSE') %}
-    {% endif %}
-
-    {{ sql_header if sql_header is not none }}
-
-    {#-- Project writable columns so BY NAME respects on_schema_change. --#}
-    merge into {{ target }} as DBT_INTERNAL_DEST
-        using (select {{ dest_cols_csv }} from {{ source }}) as DBT_INTERNAL_SOURCE
-        on {{"(" ~ predicates | join(") and (") ~ ")"}}
-
-    {% if unique_key %}
-    when matched then
-        {%- if merge_update_columns or merge_exclude_columns %}
-        {%- set update_columns = get_merge_update_columns(merge_update_columns, merge_exclude_columns, dest_columns) %}
-        update set
-            {% for column_name in update_columns -%}
-                {{ column_name }} = DBT_INTERNAL_SOURCE.{{ column_name }}
-                {%- if not loop.last %}, {%- endif %}
-            {%- endfor %}
-        {%- else %}
-        update by name
-        {%- endif %}
-    {% endif %}
-
-    when not matched then
-        insert by name
-
 {% endmacro %}
 
 {% macro hardcharger__snapshot_merge_sql(target, source, insert_cols) -%}

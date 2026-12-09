@@ -15,11 +15,13 @@ select 3 as id, TIMESTAMP '2020-01-03 00:00:00' as event_time
 
 class TestMicrobatchHardcharger(BaseMicrobatch):
     @pytest.fixture(scope="class")
-    def input_model_sql(self):
+    @staticmethod
+    def input_model_sql():
         return _input_model_sql
 
     @pytest.fixture(scope="class")
-    def insert_two_rows_sql(self, project):
+    @staticmethod
+    def insert_two_rows_sql(project):
         test_schema_relation = project.adapter.Relation.create(
             database=project.database, schema=project.test_schema
         )

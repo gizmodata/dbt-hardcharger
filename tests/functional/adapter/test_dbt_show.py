@@ -53,7 +53,8 @@ def model(dbt, session):
 
 class TestShowPythonModelHardcharger:
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "upstream.sql": SQL_UPSTREAM,
             "py_model.py": PY_MODEL,
