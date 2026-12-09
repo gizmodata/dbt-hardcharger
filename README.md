@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://github.com/gizmodata/dbt-hardcharger/actions/workflows/ci.yml"><img src="https://github.com/gizmodata/dbt-hardcharger/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/pypi/v/dbt-hardcharger?logo=pypi" alt="PyPI version"></a>
-  <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/badge/Python-3.11–3.14-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11–3.14"></a>
+  <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/badge/Python-3.11–3.15-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11–3.15"></a>
   <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/pepy/dt/dbt-hardcharger.svg" alt="PyPI downloads"></a>
   <a href="https://www.getdbt.com"><img src="https://img.shields.io/badge/dbt--core-1.12-FF694B.svg?logo=dbt&logoColor=white" alt="dbt-core 1.12"></a>
   <a href="https://github.com/gizmodata/hardcharger-adbc"><img src="https://img.shields.io/badge/driver-Hardcharger%20ADBC-f15a24.svg" alt="Hardcharger ADBC driver"></a>
@@ -374,6 +374,27 @@ Seeds are read by DuckDB's CSV reader on the dbt machine and bulk-ingested: empt
 `NULL` (not the text `'null'`), dates are `DATE`, integers `BIGINT`, and so on. `column_types`
 and `delimiter` work as in other adapters, and it is much faster than dbt's default batches of
 `INSERT`s.
+
+## Reading external sources
+
+Set `config.meta.external_location` on a source to read files through `source()`. Hardcharger
+reads the files on the server using its filesystem or object storage credentials.
+
+```yaml
+sources:
+  - name: sales
+    config:
+      meta:
+        external_location: "read_parquet('s3://bucket/sales/{name}/**/*.parquet', hive_partitioning=true)"
+    tables:
+      - name: orders
+```
+
+`{{ source('sales', 'orders') }}` expands to the `read_parquet(...)` call with `orders` in
+the path. A location can also be a bare file path. Templates accept `{name}`, `{identifier}`,
+`{schema}`, and `{database}`. Set the same key on an individual table to override the source
+default. Configure `loaded_at_field` and freshness thresholds to run `dbt source freshness`
+against the files.
 
 ## 📤 External files written by the server
 

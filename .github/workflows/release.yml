@@ -1,7 +1,7 @@
 name: release
 
 # On a vX.Y.Z tag: every CI job on the tagged commit (ci.yml: the README install, lint and
-# type checks, the full test suite on Python 3.11 to 3.14 and on the lowest dependencies),
+# type checks, the full test suite on Python 3.11 to 3.15 and on the lowest dependencies),
 # then the wheel and sdist, PyPI through trusted publishing (the `pypi` environment:
 # no token, the workflow's OIDC identity), and a GitHub
 # Release with the tag's CHANGELOG.md section as its notes and the artifacts attached.

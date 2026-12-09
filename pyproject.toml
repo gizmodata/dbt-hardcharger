@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dbt-hardcharger"
-version = "2.2.0"
+version = "2.3.0"
 description = "The dbt adapter for Hardcharger™, GizmoData™'s DuckDB 2.0 server"
 readme = "README.md"
 authors = [{ name = "GizmoData", email = "support@gizmodata.com" }]
@@ -20,6 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Database",
 ]
 keywords = ["dbt", "hardcharger", "chargewire", "duckdb", "adbc", "gizmodata"]
