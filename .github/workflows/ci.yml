@@ -6,7 +6,7 @@ name: ci
 #     driver's wheel for the other jobs;
 #   - lint: ruff (lint and format) and mypy;
 #   - test: dbt's adapter test suite and this adapter's own tests (sign-in, S3, DuckLake, the
-#     README's examples) against real hardcharger-server processes, Python 3.11 to 3.15;
+#     README's examples) against real hardcharger-server processes, Python 3.11 to 3.14;
 #   - lowest-dependencies: the same suite on the lowest versions pyproject.toml allows.
 # A missing server, S3 gateway or secret FAILS a job; nothing is skipped.
 #
@@ -124,7 +124,7 @@ jobs:
       fail-fast: false
       matrix:
         # Keep in sync with requires-python and the classifiers in pyproject.toml.
-        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/hardcharger-server

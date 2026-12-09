@@ -12,7 +12,7 @@
 #                                  machine (`go mod download` in its go/ directory): the
 #                                  container reads them from this machine's module cache.
 #   docker, logged in to ghcr.io with read access to gizmodata/hardcharger.
-# Optional: DBT_HARDCHARGER_TEST_PYTHON (default 3.15), DBT_HARDCHARGER_TEST_IMAGE (default
+# Optional: DBT_HARDCHARGER_TEST_PYTHON (default 3.14), DBT_HARDCHARGER_TEST_IMAGE (default
 # ghcr.io/gizmodata/hardcharger:main), DBT_HARDCHARGER_TEST_LOWEST=1 (install the lowest
 # versions pyproject.toml allows, as CI's lowest-dependencies job does).
 set -euo pipefail
@@ -22,7 +22,7 @@ SRC="${DBT_HARDCHARGER_TEST_ADBC_SRC:-}"
 REF="$(tr -d '[:space:]' < "$ROOT/.github/hardcharger-adbc.ref")"
 [ -n "$REF" ] || { echo ".github/hardcharger-adbc.ref is empty" >&2; exit 1; }
 IMAGE="${DBT_HARDCHARGER_TEST_IMAGE:-ghcr.io/gizmodata/hardcharger:main}"
-PYTHON="${DBT_HARDCHARGER_TEST_PYTHON:-3.15}"
+PYTHON="${DBT_HARDCHARGER_TEST_PYTHON:-3.14}"
 GOMODCACHE_HOST="$(go env GOMODCACHE)"
 WORK="$ROOT/.local-test"
 mkdir -p "$WORK"

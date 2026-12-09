@@ -10,8 +10,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Support Python 3.15 and run the full adapter test suite on it in release CI. On Python
-  3.15 and newer, require DuckDB 2.0.0 or later for its compatible Python wheels.
 - Read external files through dbt sources with `meta.external_location`. Source and table
   locations support file paths, table functions and placeholders for the source name,
   identifier, schema and database. Table settings override source defaults, and

@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://github.com/gizmodata/dbt-hardcharger/actions/workflows/ci.yml"><img src="https://github.com/gizmodata/dbt-hardcharger/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/pypi/v/dbt-hardcharger?logo=pypi" alt="PyPI version"></a>
-  <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/badge/Python-3.11–3.15-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11–3.15"></a>
+  <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/badge/Python-3.11–3.14-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11–3.14"></a>
   <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/pepy/dt/dbt-hardcharger.svg" alt="PyPI downloads"></a>
   <a href="https://www.getdbt.com"><img src="https://img.shields.io/badge/dbt--core-1.12-FF694B.svg?logo=dbt&logoColor=white" alt="dbt-core 1.12"></a>
   <a href="https://github.com/gizmodata/hardcharger-adbc"><img src="https://img.shields.io/badge/driver-Hardcharger%20ADBC-f15a24.svg" alt="Hardcharger ADBC driver"></a>
