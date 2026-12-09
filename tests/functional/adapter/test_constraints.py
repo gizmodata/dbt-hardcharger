@@ -68,7 +68,8 @@ class TestConstraintsRuntimeDdlEnforcementHardcharger(
 
 class TestConstraintsRollbackHardcharger(HardchargerColumnEqualSetup, BaseConstraintsRollback):
     @pytest.fixture(scope="class")
-    def expected_error_messages(self):
+    @staticmethod
+    def expected_error_messages():
         return ["NOT NULL constraint failed"]
 
 
@@ -82,7 +83,8 @@ class TestIncrementalConstraintsRollbackHardcharger(
     HardchargerColumnEqualSetup, BaseIncrementalConstraintsRollback
 ):
     @pytest.fixture(scope="class")
-    def expected_error_messages(self):
+    @staticmethod
+    def expected_error_messages():
         return ["NOT NULL constraint failed"]
 
 

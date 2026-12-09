@@ -40,14 +40,16 @@ seeds:
 
 class TestEmptyResultsAreTyped:
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "typed_upstream.sql": TYPED_UPSTREAM_SQL,
             "empty_first_load.py": PY_EMPTY_FIRST_LOAD_MODEL,
         }
 
     @pytest.fixture(scope="class")
-    def seeds(self):
+    @staticmethod
+    def seeds():
         return {"empty_seed.csv": EMPTY_SEED_CSV, "seeds.yml": SEEDS_YML}
 
     def _column_types(self, project, name):

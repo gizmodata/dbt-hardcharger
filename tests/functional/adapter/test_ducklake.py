@@ -62,15 +62,18 @@ def model(dbt, session):
 
 class TestDuckLake:
     @pytest.fixture(scope="class")
-    def dbt_profile_target(self, hardcharger_server, ducklake_catalog):
+    @staticmethod
+    def dbt_profile_target(hardcharger_server, ducklake_catalog):
         return hardcharger_server.profile(database=ducklake_catalog)
 
     @pytest.fixture(scope="class")
-    def seeds(self):
+    @staticmethod
+    def seeds():
         return {"lake_seed.csv": LAKE_SEED_CSV}
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "lake_table.sql": LAKE_TABLE_SQL,
             "lake_view.sql": LAKE_VIEW_SQL,
@@ -167,11 +170,13 @@ models:
 
 class TestDuckLakeConstraints:
     @pytest.fixture(scope="class")
-    def dbt_profile_target(self, hardcharger_server, ducklake_catalog):
+    @staticmethod
+    def dbt_profile_target(hardcharger_server, ducklake_catalog):
         return hardcharger_server.profile(database=ducklake_catalog)
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "lake_parent.sql": LAKE_PARENT_SQL,
             "lake_contracted.sql": LAKE_CONTRACTED_SQL,

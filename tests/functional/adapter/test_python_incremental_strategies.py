@@ -45,20 +45,24 @@ CASES = [
 
 class TestIncrementalStrategies:
     @pytest.fixture(scope="class", params=["python", "sql"])
-    def language(self, request):
+    @staticmethod
+    def language(request):
         return request.param
 
     @pytest.fixture(scope="class", params=CASES)
-    def strategy_case(self, request):
+    @staticmethod
+    def strategy_case(request):
         return request.param
 
     @pytest.fixture(scope="class")
-    def project_root(self, tmpdir_factory, language, strategy_case):
+    @staticmethod
+    def project_root(tmpdir_factory, language, strategy_case):
         # dbt's default root is class-scoped; each parameter needs fresh model files.
         return tmpdir_factory.mktemp("strategy-project")
 
     @pytest.fixture(scope="class")
-    def models(self, language, strategy_case):
+    @staticmethod
+    def models(language, strategy_case):
         overrides, behavior = strategy_case
         config = {"materialized": "incremental", "unique_key": "Id", **overrides}
         config_args = ", ".join(f"{key}={value!r}" for key, value in config.items())
@@ -144,7 +148,8 @@ def model(dbt, session):
 
 class TestPythonIncrementalHistoricalColumns:
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "log_model.py": """
 import pyarrow as pa
@@ -189,15 +194,18 @@ class TestPythonIncrementalSchemaChanges:
     @pytest.fixture(
         scope="class", params=["ignore", "append_new_columns", "sync_all_columns", "fail"]
     )
-    def schema_policy(self, request):
+    @staticmethod
+    def schema_policy(request):
         return request.param
 
     @pytest.fixture(scope="class")
-    def project_root(self, tmpdir_factory, schema_policy):
+    @staticmethod
+    def project_root(tmpdir_factory, schema_policy):
         return tmpdir_factory.mktemp("schema-project")
 
     @pytest.fixture(scope="class")
-    def models(self, schema_policy):
+    @staticmethod
+    def models(schema_policy):
         return {
             "schema_model.py": f"""
 import pyarrow as pa
@@ -245,7 +253,8 @@ def model(dbt, session):
 
 class TestPythonIncrementalInvalidStrategy:
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "invalid_strategy.py": """
 def model(dbt, session):

@@ -58,18 +58,21 @@ class BaseExternal:
     creates it on the server before any external model runs."""
 
     @pytest.fixture(scope="class")
-    def external_root(self):
+    @staticmethod
+    def external_root():
         # One level below /tmp (which always exists on the container), and
         # unique per test class so we don't collide with prior runs or other
         # classes in the same session.
         return f"/tmp/dbt_hardcharger_ext_{uuid4().hex[:8]}"
 
     @pytest.fixture(scope="class")
-    def dbt_profile_target(self, hardcharger_server, external_root):
+    @staticmethod
+    def dbt_profile_target(hardcharger_server, external_root):
         return hardcharger_server.profile(external_root=external_root)
 
     @pytest.fixture(scope="class")
-    def project_config_update(self, external_root):
+    @staticmethod
+    def project_config_update(external_root):
         # DuckDB's single-file COPY doesn't create parent directories; the
         # PARTITION_BY form of COPY does (one level deep, parent must exist).
         # We piggyback on that as a portable, server-side "mkdir" so tests
@@ -94,7 +97,8 @@ class TestExternalBasics(BaseExternal):
     asserts they all return the same rows as the baseline."""
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             # Baseline — regular table materialization.
             "table_model.sql": TABLE_BASE_SQL,
@@ -218,7 +222,8 @@ class TestExternalEmpty(BaseExternal):
     """dbt-duckdb supports external models that happen to return zero rows."""
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "ext_empty.sql": (
                 "{{ config(materialized='external') }}\n" + SIMPLE_MODEL_SQL + " limit 0"
@@ -283,7 +288,8 @@ class TestExternalPluginRejected(BaseExternal):
     a remote Hardcharger server — setting them should produce a clear error."""
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "ext_with_plugin.sql": (
                 "{{ config(materialized='external', plugin='glue') }}\n" + SIMPLE_MODEL_SQL
@@ -300,7 +306,8 @@ class TestExternalPluginRejected(BaseExternal):
 
 class TestExternalGlueRegisterRejected(BaseExternal):
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "ext_with_glue.sql": (
                 "{{ config(materialized='external', glue_register=true) }}\n" + SIMPLE_MODEL_SQL
@@ -324,7 +331,8 @@ class TestReadmeParquetZstd(BaseExternal):
     """
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "readme_zstd.sql": (
                 "{{ config(materialized='external', format='parquet', "
@@ -385,7 +393,8 @@ class TestReadmePartitioned(BaseExternal):
     """Exercises the README partitioning example end-to-end."""
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {"readme_partitioned.sql": PARTITIONED_MODEL_SQL}
 
     def test_partitioned(self, project, external_root):
@@ -512,15 +521,18 @@ class TestExternalS3(BaseExternal):
     """
 
     @pytest.fixture(scope="class")
-    def s3_prefix(self):
+    @staticmethod
+    def s3_prefix():
         return f"run-{uuid4().hex[:8]}"
 
     @pytest.fixture(scope="class")
-    def external_root(self, s3_client, s3_prefix):
+    @staticmethod
+    def external_root(s3_client, s3_prefix):
         return f"s3://{S3_BUCKET}/{s3_prefix}"
 
     @pytest.fixture(scope="class")
-    def project_config_update(self, external_root):
+    @staticmethod
+    def project_config_update(external_root):
         # Two server-side setup steps run before any model materializes:
         #   1. Install + load httpfs (DuckDB's S3 client extension).
         #   2. Create a secret pointing the S3 client at the S3 gateway
@@ -545,7 +557,8 @@ class TestExternalS3(BaseExternal):
         }
 
     @pytest.fixture(scope="class")
-    def models(self):
+    @staticmethod
+    def models():
         return {
             "s3_model.sql": (
                 "{{ config(materialized='external', format='parquet') }}\n" + SIMPLE_MODEL_SQL

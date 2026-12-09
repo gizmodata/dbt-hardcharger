@@ -528,18 +528,19 @@ class HardchargerAdapter(adapter_cls):
         # Read CSV with DuckDB for correct null handling and type inference
         local_db = duckdb.connect(database=":memory:")
         try:
-            opts = "auto_detect=true, all_varchar=false"
+            options = "auto_detect=true, all_varchar=false"
+            parameters = [csv_file_path]
             if delimiter:
-                escaped = delimiter.replace("'", "''")
-                opts += f", delim='{escaped}'"
-            arrow_table = local_db.execute(
-                query=f"SELECT * FROM read_csv('{csv_file_path}', {opts})"
-            ).to_arrow_table()
+                options += ", delim=?"
+                parameters.append(delimiter)
+            seed_rows = local_db.sql(
+                query=f"SELECT * FROM read_csv(?, {options})", params=parameters
+            )
+            if seed_rows is None:
+                raise DbtRuntimeError(msg="DuckDB returned no relation while reading the seed CSV.")
+            arrow_table = seed_rows.to_arrow_table()
         finally:
             local_db.close()
-
-        if arrow_table is None:
-            raise DbtRuntimeError("DuckDB returned no Arrow table while reading the seed CSV.")
 
         # Apply column_types overrides from dbt config if specified
         if column_types:

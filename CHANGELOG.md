@@ -25,6 +25,12 @@ All notable changes to this project are documented here. The format follows
 - SQL models can use `materialized='table_function'` and take parameters from downstream
   `ref()` calls.
 
+### Changed
+
+- Seed CSVs use DuckDB's relation API to export Arrow data without an extra row copy.
+- Class- and session-scoped adapter test fixtures use static methods when they need no
+  instance state.
+
 ## [2.2.0] - 2026-11-05
 
 ### Changed
