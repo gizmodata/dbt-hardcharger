@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dbt-hardcharger"
-version = "2.4.0"
+version = "2.3.0"
 description = "The dbt adapter for Hardcharger™, GizmoData™'s DuckDB 2.0 server"
 readme = "README.md"
 authors = [{ name = "GizmoData", email = "support@gizmodata.com" }]
@@ -53,7 +53,7 @@ test = [
 ]
 dev = [
     "ruff>=0.17.1",
-    "mypy>=2.4.0",
+    "mypy>=2.3.0",
     "build>=1.6.1",
 ]
 
