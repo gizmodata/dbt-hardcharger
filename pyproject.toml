@@ -37,7 +37,8 @@ dependencies = [
     "dbt-adapters~=1.24.5",
     "adbc-driver-hardcharger>=2.3.0",
     "pyarrow>=26.0.0",
-    "duckdb>=1.5.6",
+    "duckdb>=1.5.6; python_version < '3.15'",
+    "duckdb>=2.0.0; python_version >= '3.15'",
     "pandas>=3.0.6",
 ]
 
