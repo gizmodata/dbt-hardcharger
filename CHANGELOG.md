@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-23
+
+### Fixed
+
+- `--empty` and `--sample` work with models that alias a `ref()` or `source()`
+  (`from {{ ref('x') }} as x`); dbt's own alias made that a syntax error.
+- `dbt seed --empty` creates the seed tables without rows. It loaded the whole file.
+- Seed files with rows that leave out trailing fields load, with NULL for the missing fields.
+- Stopping a run (Ctrl-C, `--fail-fast`) cancels its statements on the server. They kept running
+  there after dbt printed `CANCEL`.
+- On Linux with polars installed, dbt reacts to Ctrl-C at once instead of when the running model ends.
+
 ## [2.3.0] - 2026-12-08
 
 ### Added

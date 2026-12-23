@@ -1,4 +1,5 @@
 import re
+import signal
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -18,6 +19,20 @@ from dbt.adapters.sql import SQLConnectionManager
 from dbt_common.exceptions import DbtConfigError, DbtRuntimeError
 
 logger = AdapterLogger("Hardcharger")
+
+
+def let_interrupts_through() -> None:
+    """Make Ctrl-C wake dbt's main thread at once.
+
+    The ADBC driver manager imports polars when it is installed, and polars replaces the
+    SIGINT handler with one that restarts blocking calls (SA_RESTART). On Linux dbt's main
+    thread then sleeps through Ctrl-C until the running model ends.
+    """
+    if hasattr(signal, "siginterrupt"):  # not on Windows, which has no such flag
+        signal.siginterrupt(signal.SIGINT, True)
+
+
+let_interrupts_through()
 
 #: The ways to sign in. "password" (the default), "token" (an access token obtained
 #: elsewhere), "client_certificate" (mutual TLS: the certificate is the credential) and
@@ -334,10 +349,16 @@ class HardchargerConnectionManager(SQLConnectionManager):
         return AdapterResponse(_message=message)
 
     def cancel(self, connection):
+        """Stop what the connection is running, on the server.
+
+        Cancelling the ADBC connection doesn't reach a running statement; cancelling the
+        statement's cursor does.
         """
-        Gets a connection object and attempts to cancel any ongoing queries.
-        """
-        connection.handle.adbc_cancel()
+        for cursor in list(getattr(connection.handle, "_cursors", None) or ()):
+            try:
+                cursor.adbc_cancel()
+            except Exception as exc:  # nothing running on it, or closed a moment ago
+                logger.debug(f"cancel on connection {connection.name}: {exc}")
         logger.debug(f"query cancelled on connection {connection.name}")
 
     @contextmanager
