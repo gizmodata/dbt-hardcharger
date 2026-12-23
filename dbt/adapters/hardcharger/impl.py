@@ -518,6 +518,7 @@ class HardchargerAdapter(adapter_cls):
         db_schema: str,
         column_types: Optional[Dict[str, str]] = None,
         delimiter: Optional[str] = None,
+        empty: bool = False,
     ) -> int:
         """Load a seed CSV using DuckDB (client-side) for type inference,
         then bulk-ingest the Arrow data to Hardcharger via ADBC.
@@ -528,13 +529,19 @@ class HardchargerAdapter(adapter_cls):
         # Read CSV with DuckDB for correct null handling and type inference
         local_db = duckdb.connect(database=":memory:")
         try:
-            options = "auto_detect=true, all_varchar=false"
+            # dbt has already parsed the file with agate, so read it by the same rules: RFC 4180
+            # quoting, and NULL for the fields a short row leaves out.
+            options = (
+                "auto_detect=true, all_varchar=false, header=true, quote='\"', escape='\"', "
+                "null_padding=true, strict_mode=false, parallel=false, sample_size=-1"
+            )
             parameters = [csv_file_path]
             if delimiter:
                 options += ", delim=?"
                 parameters.append(delimiter)
             seed_rows = local_db.sql(
-                query=f"SELECT * FROM read_csv(?, {options})", params=parameters
+                query=f"SELECT * FROM read_csv(?, {options}){' LIMIT 0' if empty else ''}",
+                params=parameters,
             )
             if seed_rows is None:
                 raise DbtRuntimeError(msg="DuckDB returned no relation while reading the seed CSV.")

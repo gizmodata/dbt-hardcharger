@@ -429,7 +429,8 @@ def materialize(df, con):
     csv_file_path=csv_path,
     db_schema=this.schema,
     column_types=model['config'].get('column_types', {}),
-    delimiter=model['config'].get('delimiter', none)
+    delimiter=model['config'].get('delimiter', none),
+    empty=flags.EMPTY
   ) %}
 {% endmacro %}
 

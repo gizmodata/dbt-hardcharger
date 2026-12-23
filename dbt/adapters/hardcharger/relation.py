@@ -28,6 +28,9 @@ class HardchargerRelation(BaseRelation):
     include_policy = HardchargerIncludePolicy()
     quote_policy = HardchargerQuotePolicy()
     external_location: str | None = None
+    # DuckDB takes a subquery without an alias. dbt would otherwise add its own under --empty and
+    # --sample, which breaks every `from {{ ref('x') }} as x`.
+    require_alias: bool = False
 
     @classmethod
     def create_from(
