@@ -38,7 +38,7 @@ class TestEmptySeedHardcharger(BaseTestEmptySeed):
 
 
 class TestSeedRowsWithMissingFields:
-    """A short row is filled with NULLs, wherever it is in the file; quoted commas stay in one field."""
+    """A short row is filled with NULLs, wherever it is; quoted commas stay in one field."""
 
     @pytest.fixture(scope="class")
     @staticmethod
@@ -51,7 +51,9 @@ class TestSeedRowsWithMissingFields:
         results = run_dbt(args=["seed"])
         assert results[0].status == "success", results[0].message
         relation = relation_from_name(adapter=project.adapter, name="short_rows")
-        rows = project.run_sql(sql=f"select id, name, note from {relation} order by id", fetch="all")
+        rows = project.run_sql(
+            sql=f"select id, name, note from {relation} order by id", fetch="all"
+        )
         assert [tuple(row) for row in rows] == [
             (1, "Smith, Ann", "first"),
             (2, "Bob", None),
