@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- SQL models can use `materialized='file_ingest'` to load new CSV and JSON files from object
+  storage into a DuckDB or DuckLake table, each file once. A ledger table records every file in the
+  same transaction as its rows. Bad rows can be skipped and counted, and irregular CSV files are
+  read by an exact parser instead of losing rows silently. See
+  [docs/file-ingest.md](https://github.com/gizmodata/dbt-hardcharger/blob/main/docs/file-ingest.md).
+- `file_ingest` matches the columns of files with a header by name: read `s."Order ID"`, or list
+  the header in `header_columns` and read `s.c1`. Reading such files by position must be asked for
+  with `match_columns='position'`; a model that says neither is refused.
+
+### Changed
+
+- Require the latest releases of the dependencies: `dbt-core` 1.12.8, `dbt-adapters` 1.25,
+  `adbc-driver-hardcharger` 2.7.3, `pyarrow` 27, `duckdb` 2.0.1 and `pandas` 3.1.2.
+
 ## [2.3.1] - 2026-12-23
 
 ### Fixed

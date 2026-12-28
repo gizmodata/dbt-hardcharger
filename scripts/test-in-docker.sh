@@ -70,5 +70,6 @@ uv venv -q "$venv" --python "$PYTHON"
 resolution=()
 [ -n "$LOWEST" ] && resolution=(--resolution lowest-direct)
 uv pip install -q --python "$venv/bin/python" "${resolution[@]}" "$adbc/python" -e "/src[test,dev]"
+[ -z "$LOWEST" ] || "$venv/bin/python" scripts/check_floors.py
 "$venv/bin/python" -m pytest "$@"
 SCRIPT

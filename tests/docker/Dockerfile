@@ -2,7 +2,7 @@
 # hardcharger-server binary CI uses (Linux only), the driver library built from source, and
 # any Python version through uv. CI runs the same steps on its runner.
 FROM ubuntu:24.04
-ARG GO_VERSION=1.27.2
+ARG GO_VERSION=1.27.4
 ARG UV_VERSION=0.13.1
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates curl git openssh-client build-essential libssl3t64 openssl jq \

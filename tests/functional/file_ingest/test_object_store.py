@@ -1,0 +1,239 @@
+"""file_ingest from S3 (the suite's S3 gateway), and the examples of README.md and
+docs/file-ingest.md, which read s3://my-bucket."""
+
+from __future__ import annotations
+
+import gzip
+import re
+import uuid
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import (
+    DATABASE,
+    S3_ACCESS_KEY,
+    S3_BUCKET,
+    S3_ENDPOINT,
+    S3_SECRET_KEY,
+)
+from tests.functional.file_ingest.conftest import Project
+from tests.functional.file_ingest.support import CSV
+
+ROOT = Path(__file__).resolve().parents[3]
+BLOCK = re.compile(
+    pattern=r"<!-- test: (?P<kind>model|project|query|settings)(?: (?P<name>\w+))? -->\n"
+    r"```\w+\n(?P<body>.*?)```",
+    flags=re.DOTALL,
+)
+
+
+@pytest.fixture(scope="module")
+def s3_server(hardcharger_server, s3_client):
+    """The test server, with a secret for the gateway."""
+    with hardcharger_server.connect(autocommit=True) as conn, conn.cursor() as cursor:
+        cursor.execute(operation="INSTALL httpfs")
+        cursor.execute(operation="LOAD httpfs")
+        cursor.execute(
+            operation="CREATE OR REPLACE SECRET file_ingest_test (TYPE S3, KEY_ID "
+            f"'{S3_ACCESS_KEY}', "
+            f"SECRET '{S3_SECRET_KEY}', ENDPOINT '{S3_ENDPOINT}', REGION 'us-east-1', "
+            "URL_STYLE 'path', USE_SSL false)"
+        )
+    yield hardcharger_server
+    with hardcharger_server.connect(autocommit=True) as conn, conn.cursor() as cursor:
+        cursor.execute(operation="DROP SECRET IF EXISTS file_ingest_test")
+
+
+@pytest.fixture(params=["native", "lake"])
+def s3(request, s3_server, lake, tmp_path):
+    project = Project(
+        server=s3_server,
+        directory=tmp_path,
+        catalog=DATABASE if request.param == "native" else lake,
+        location=f"s3://{S3_BUCKET}/fi-{uuid.uuid4().hex[:8]}",
+    )
+    yield project
+    project.close()
+
+
+def put(s3_client, project: Project, name: str, content: str | bytes) -> str:
+    bucket, prefix = project.location.removeprefix("s3://").split("/", 1)
+    body = content if isinstance(content, bytes) else content.encode()
+    s3_client.put_object(Bucket=bucket, Key=f"{prefix}/{name}", Body=body)
+    return f"{prefix}/{name}"
+
+
+@pytest.mark.parametrize("parser", ["exact", "fast", "large"])
+def test_s3_files_load_once_by_name(s3, s3_client, parser):
+    first = put(s3_client, s3, "m/2026/a.csv", "Order ID,City\n1,rome\n2,oslo\n")
+    put(s3_client, s3, "m/2026/b.csv", "new,City,Order ID\nx,bern,3\n")
+    put(s3_client, s3, "m/2026/c.csv.gz", gzip.compress(data=b"City,Order ID\nparis,4\n"))
+    put(s3_client, s3, "m/2026/d.csv", "Order ID,Town\n5,lima\n")
+    put(s3_client, s3, "m/2026/readme.txt", "Order ID,City\n9,no\n")
+    s3.model(
+        "m",
+        's.metadata_filename AS f, CAST(s."Order ID" AS BIGINT) AS id, s.city AS city, '
+        "s.metadata_file_last_modified AS changed",
+        file_format=CSV,
+        file_pattern="2026/.*[.]csv([.]gz)?",
+        fast_parser_min_kb=100 if parser == "exact" else 0,
+        exact_parser_max_mb=0 if parser == "large" else 64,
+    )
+    s3.run()
+    rows = [(1, "rome"), (2, "oslo"), (3, "bern"), (4, "paris")]
+    assert s3.q("select id, city from @m order by id") == rows
+    assert s3.q("select f from @m where id = 1") == [(first,)]  # the key, without the bucket
+    # The time that S3 reports, in UTC.
+    head = s3_client.head_object(Bucket=S3_BUCKET, Key=first)
+    changed = s3.q("select changed from @m where id = 1")[0][0]
+    assert changed == head["LastModified"].replace(tzinfo=None)
+    assert s3.ledger("m", "parser")["a.csv"] == (parser,)
+    assert s3.rejects() == [
+        (
+            "d.csv",
+            "header lacks 'city'. If it was renamed, add the new name to header_aliases; it could "
+            "be 'town'. If these files never had it, list the header in header_columns, and it is "
+            "read as NULL",
+        )
+    ]
+    s3.run()
+    assert s3.q("select count(*) from @m") == [(4,)]
+    # A new file and a replaced one.
+    put(s3_client, s3, "m/2026/e.csv", "City,Order ID\nkyiv,6\n")
+    put(s3_client, s3, "m/2026/b.csv", "City,Order ID,new,more\nberlin,33,x,y\n")
+    s3.run()
+    assert s3.q("select id, city from @m order by id") == rows + [(6, "kyiv"), (33, "berlin")]
+
+
+def test_s3_json(s3, s3_client):
+    put(s3_client, s3, "m/a.json", '{"id": 1, "city": "rome"}\n{"id": "x"}\n')
+    s3.model("m", "CAST(s.c1 ->> '$.id' AS INT) AS id", file_format={"type": "json"})
+    s3.run()
+    assert s3.q("select id from @m") == [(1,)]
+    assert s3.ledger("m") == {"a.json": (1, 1, "row 2: column id")}
+
+
+# ------------------------------------------------- the documentation's examples
+
+#: What the examples find in s3://my-bucket.
+FILES = {
+    "orders/orders_20260101.csv": 'Order ID,Status,Note\n1, open ,"a, b"\nx,open,\n',
+    "orders/2026/orders_20260102.csv": "Note,Status,Order ID\n,closed,2\n",
+    "customers/a.csv": 'Customer ID,Name,ZIP,City\n1,"Ann, B",00100,Rome\n',
+    "customers/b.csv": "internal_note,Customer ID,Name,Post Code,City\nx,2,Ben,0150,Oslo\n",
+    "reports/a.csv": "Monthly report\n\nid,name,zip,city\n1,Ann,00100,Rome\n",
+    "reports/b.csv": "2,Ben,0150,Oslo\n",
+    "merged/a.csv": "id,name,zip,city\n1,Ann,00100,Rome\n2,Ben,North,0150,Oslo\n3,x\n",
+}
+
+
+def examples(document: str) -> list[tuple[str, str | None, str]]:
+    text = (ROOT / document).read_text()
+    found = [(m["kind"], m["name"], m["body"]) for m in BLOCK.finditer(string=text)]
+    assert len(found) == text.count("<!-- test: ") - sum(
+        text.count(f"<!-- test: {kind}")
+        for kind in ("file", "server", "shell", "output", "profile", "install")
+    )
+    return found
+
+
+@pytest.fixture
+def example_project(s3_server, s3_client, tmp_path):
+    bucket = "my-bucket"
+    try:
+        s3_client.create_bucket(Bucket=bucket)
+    except s3_client.exceptions.BucketAlreadyOwnedByYou:
+        pass
+    for name, text in FILES.items():
+        s3_client.put_object(Bucket=bucket, Key=name, Body=text.encode())
+    project = Project(server=s3_server, directory=tmp_path, catalog=DATABASE)
+    yield project
+    project.close()
+
+
+def use_examples(project: Project, document: str) -> list[tuple[str, str | None, str]]:
+    found = examples(document=document)
+    hooks = [body for kind, _, body in found if kind == "project"]
+    assert len(hooks) == 1 and hooks[0].startswith("on-run-start:\n  - ")
+    project.settings(on_run_start=[hooks[0].split("- ", 1)[1].strip().strip('"')])
+    for kind, name, body in found:
+        if kind == "model":
+            (project.dir / "models" / f"{name}.sql").write_text(data=body)
+    return found
+
+
+def test_the_example_in_the_readme(example_project):
+    use_examples(project=example_project, document="README.md")
+    example_project.run()
+    assert example_project.q("select order_id, trim(status) from @loaded_orders order by 1") == [
+        (1, "open"),
+        (2, "closed"),
+    ]
+
+
+def test_the_examples_in_the_documentation(example_project):
+    p = example_project
+    found = use_examples(project=p, document="docs/file-ingest.md")
+    assert [name for kind, name, _ in found if kind == "model"] == [
+        "orders",
+        "customers",
+        "customers_listed",
+        "reports",
+        "merged",
+    ]
+    p.run()
+    assert p.q("select order_id, status, file_row_number from @orders order by 1") == [
+        (1, "open", 1),
+        (2, "closed", 1),
+    ]
+    assert p.q("select customer_id, zip from @customers order by 1") == [(1, "00100"), (2, "0150")]
+    assert p.q("select customer_id, zip, city from @customers_listed order by 1") == [
+        (1, "00100", "Rome"),
+        (2, "0150", "Oslo"),
+    ]
+    assert p.q("select id, city from @reports order by 1") == [(1, "Rome"), (2, "Oslo")]
+    assert p.q("select id, city from @merged order by 1") == [(1, "Rome"), (2, "Oslo")]
+
+    queries = [body for kind, _, body in found if kind == "query"]
+    assert len(queries) == 2
+    layouts, rejected = (
+        p.q(
+            query.replace("FROM file_ingest_ledger", "FROM @file_ingest_ledger").replace(
+                "my_schema.my_model", f"{p.schema}.customers_listed"
+            )
+        )
+        for query in queries
+    )
+    assert sorted((row[0], row[1]) for row in layouts) == [
+        ("5 columns; renamed: zip as post code", 1),
+        ("expected", 1),
+    ]
+    assert sorted((row[0].split(".")[1], row[4]) for row in rejected) == [
+        ("merged", "row 3: the row has 2 fields, the header 4"),
+        ("orders", "row 2: column order_id"),
+    ]
+
+    # The commands for operating it, on one of the models.
+    text = (ROOT / "docs/file-ingest.md").read_text()
+    for command in (
+        "dbt run --full-refresh --select my_model",
+        "dbt run-operation file_ingest_seed --args '{models: [my_model]}'",
+    ):
+        assert f"`{command}`" in text
+    p.dbt("run", "--full-refresh", "--select", "orders")
+    p.dbt("run-operation", "file_ingest_seed", "--args", "{models: [orders]}")
+    assert "already has a ledger, skipped" in p.output
+
+    settings = [body for kind, _, body in found if kind == "settings"]
+    assert len(settings) == 1
+    names = re.findall(pattern=r"SET GLOBAL (\w+)", string=settings[0])
+    current = "select " + ", ".join(f"current_setting('{name}')::bigint" for name in names)
+    before = p.q(current)
+    try:
+        for statement in filter(None, map(str.strip, settings[0].split(";"))):
+            p.q(statement)
+        assert p.q(current) == [(64, 512)]
+    finally:
+        for name, value in zip(names, before[0]):
+            p.q(f"SET GLOBAL {name} = {value}")

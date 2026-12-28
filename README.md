@@ -33,8 +33,9 @@ which speaks [Chargewire](https://github.com/gizmodata/chargewire) over HTTPS: A
 ingest, TLS by default, and every Hardcharger sign-in.
 
 - 🧱 **Every materialization**: table, view, incremental (`append`, `delete+insert`, `merge`,
-  `microbatch`), ephemeral, snapshots (check and timestamp), and `external` files written by
-  the server (Parquet, CSV, JSON, partitioned, to local disk or object storage).
+  `microbatch`), ephemeral, snapshots (check and timestamp), `external` files written by
+  the server (Parquet, CSV, JSON, partitioned, to local disk or object storage), and
+  `file_ingest`, which loads new files from object storage once each.
 - 🐍 **Python models**, run on the dbt machine with a local DuckDB and shipped to the server by
   bulk ingest; record batch streams are streamed, and `session.remote_sql()` pushes a query
   down to the server.
@@ -430,6 +431,45 @@ example `{region}`. The default formatter uses braces. Set `formatter: oldstyle`
 `%(name)s` or `formatter: template` to use `${name}`. These forms also allow literal braces
 in a table function's SQL arguments.
 
+## Loading files once each
+
+`materialized='file_ingest'` loads new files from object storage into a table: each file once, recorded in a
+ledger table in the same transaction as its rows, as Snowflake's `COPY INTO` does. Bad rows can be
+skipped and counted, and irregular CSV files don't lose rows silently.
+
+Create the ledger before the models run, in `dbt_project.yml`:
+
+<!-- test: project -->
+```yaml
+on-run-start:
+  - "{{ file_ingest_setup() }}"
+```
+
+`models/loaded_orders.sql`:
+
+<!-- test: model loaded_orders -->
+```sql
+{{ config(
+    materialized='file_ingest',
+    location='s3://my-bucket/orders/',
+    file_format={'type': 'csv', 'skip_header': 1, 'quote': '"'},
+    on_load_error='skip_row'
+) }}
+select
+    s.metadata_filename as file_name,
+    cast(s."Order ID" as bigint) as order_id,
+    cast(s.status as varchar) as status
+from {{ external_stage() }} as s
+```
+
+Columns are matched by the names in each file's header, so a column that the sender adds or moves
+doesn't shift the others, and a file that lacks one is reported instead of loaded wrong. A model that
+reads `s.c1`, `s.c2`, ... must list the header (`header_columns`), or ask for positions with
+`match_columns='position'`. Files without a header are read by position.
+
+[docs/file-ingest.md](https://github.com/gizmodata/dbt-hardcharger/blob/main/docs/file-ingest.md)
+has all options, JSON, renamed columns, operating it, and the differences from `COPY INTO`.
+
 ## 📤 External files written by the server
 
 `materialized='external'` writes a model to Parquet, CSV or JSON files with DuckDB's `COPY`, and
@@ -529,7 +569,7 @@ dbt-gizmosql's own tests, sign-in tests and this README: its marked examples run
 against real servers (`tests/functional/test_readme.py`), and CI installs the package with the
 [Installation](#-installation) commands. The tests start `hardcharger-server` processes on
 free loopback ports from `DBT_HARDCHARGER_TEST_SERVER_BINARY`; without it they fail, never skip.
-The S3 test needs an S3 gateway at `DBT_HARDCHARGER_TEST_S3_ENDPOINT` (default `127.0.0.1:9000`).
+The S3 tests need an S3 gateway at `DBT_HARDCHARGER_TEST_S3_ENDPOINT` (default `127.0.0.1:9000`).
 
 On a Mac (or anywhere with Docker), `scripts/test-in-docker.sh` runs it all in a Linux container,
 with the server from `ghcr.io/gizmodata/hardcharger:main` and the driver built from the

@@ -380,3 +380,47 @@ def make_certificates(out_dir: Path, clients: Optional[dict[str, str]] = None) -
         )
         paths[client + "-key"].write_bytes(data=pem_key(key=client_key))
     return paths
+
+
+# The S3-compatible store is the Apache-2.0 Versity S3 Gateway, started next to the test
+# server (CI's workflow and scripts/test-in-docker.sh both start it; S3_GATEWAY_COMMAND is
+# the command) at DBT_HARDCHARGER_TEST_S3_ENDPOINT. Unreachable, the test fails; it never
+# skips.
+S3_ENDPOINT = os.environ.get("DBT_HARDCHARGER_TEST_S3_ENDPOINT", "127.0.0.1:9000")
+S3_ACCESS_KEY = "dbt-hardcharger-test"
+S3_SECRET_KEY = "dbt-hardcharger-test-secret"
+S3_BUCKET = "dbt-hardcharger-test"
+S3_GATEWAY_COMMAND = (
+    "docker run -d --rm --name dbt-hardcharger-test-s3 -p 127.0.0.1:9000:9000 "
+    f"-e ROOT_ACCESS_KEY={S3_ACCESS_KEY} -e ROOT_SECRET_KEY={S3_SECRET_KEY} "
+    "--tmpfs /data versity/versitygw:v1.8.0 --port :9000 posix --sidecar /tmp /data"
+)
+
+
+@pytest.fixture(scope="session")
+def s3_client():
+    """A boto3 client for the gateway, to check what landed in the bucket independently of
+    the Hardcharger server, and to put files there. Creates the bucket."""
+    import boto3
+    import botocore.exceptions
+
+    client = boto3.client(
+        service_name="s3",
+        endpoint_url=f"http://{S3_ENDPOINT}",
+        aws_access_key_id=S3_ACCESS_KEY,
+        aws_secret_access_key=S3_SECRET_KEY,
+        region_name="us-east-1",
+    )
+    try:
+        client.head_bucket(Bucket=S3_BUCKET)
+    except botocore.exceptions.EndpointConnectionError as error:
+        pytest.fail(
+            reason=f"no S3 gateway at {S3_ENDPOINT} ({error}); start one with:\n"
+            f"{S3_GATEWAY_COMMAND}"
+        )
+    except botocore.exceptions.ClientError:
+        try:
+            client.create_bucket(Bucket=S3_BUCKET)
+        except client.exceptions.BucketAlreadyOwnedByYou:
+            pass  # another worker was faster
+    return client
