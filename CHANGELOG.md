@@ -15,12 +15,22 @@ All notable changes to this project are documented here. The format follows
   [docs/file-ingest.md](https://github.com/gizmodata/dbt-hardcharger/blob/main/docs/file-ingest.md).
 - `file_ingest` matches the columns of files with a header by name: read `s."Order ID"`, or list
   the header in `header_columns` and read `s.c1`. Reading such files by position must be asked for
-  with `match_columns='position'`; a model that says neither is refused.
+  with `match_columns='position'`; a model that says neither is refused. So is one that doesn't say
+  with `skip_header` whether its files have a header.
 
 ### Changed
 
 - Require the latest releases of the dependencies: `dbt-core` 1.12.8, `dbt-adapters` 1.25,
-  `adbc-driver-hardcharger` 2.7.3, `pyarrow` 27, `duckdb` 2.0.1 and `pandas` 3.1.2.
+  `adbc-driver-hardcharger` 2.7.3, `pyarrow` 27, `duckdb` 2.0.1 and `pandas` 3.1.2. This version
+  can't share an environment with `dbt-gizmosql` 1.12.7, which needs `dbt-adapters` 1.24: use
+  separate environments, or stay on 2.3.1 there.
+- The names `file_ingest` (materialization) and `external_stage` (macro) are now the package's. A
+  project's own `{% materialization file_ingest, default %}` is no longer used, because dbt prefers
+  the one for the adapter. To keep yours, declare it with `adapter='hardcharger'`. A project's own
+  macro named `external_stage` still wins.
+- An incremental model whose `merge_clauses` use mode `star` stops with an error if its columns are
+  in another order than the table's. `star` writes by position, so the values went into the wrong
+  columns without a word. Use mode `by_name`. With the same order nothing changes.
 
 ## [2.3.1] - 2026-12-23
 

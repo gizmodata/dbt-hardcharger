@@ -18,7 +18,7 @@ from tests.conftest import (
     S3_SECRET_KEY,
 )
 from tests.functional.file_ingest.conftest import Project
-from tests.functional.file_ingest.support import CSV
+from tests.functional.file_ingest.support import CSV, PARSERS
 
 ROOT = Path(__file__).resolve().parents[3]
 BLOCK = re.compile(
@@ -104,6 +104,30 @@ def test_s3_files_load_once_by_name(s3, s3_client, parser):
     put(s3_client, s3, "m/2026/b.csv", "City,Order ID,new,more\nberlin,33,x,y\n")
     s3.run()
     assert s3.q("select id, city from @m order by id") == rows + [(6, "kyiv"), (33, "berlin")]
+
+
+@pytest.mark.parametrize("parser", [*PARSERS, "json"])
+def test_s3_names_that_look_like_patterns(s3, s3_client, parser):
+    """As patterns, these match data1 too, and [1] doesn't match itself. S3 has no way to open a
+    name with a backslash."""
+    names = ["data[1].x", "data?.x", "d*.x", "[*]?].x", "{x}.x", "data1.x", "back\\slash.x"]
+    text = '{"id": %d}\n' if parser == "json" else "id\n%d\n"
+    for i, name in enumerate(names):
+        put(s3_client, s3, f"m/{name}", text % i)
+    if parser == "json":
+        s3.model("m", "CAST(s.c1 ->> '$.id' AS INT) AS id", file_format={"type": "json"})
+    else:
+        s3.model("m", "CAST(s.id AS INT) AS id", file_format=CSV, **PARSERS[parser])
+    s3.run()
+    assert s3.q("select list(id order by id) from @m") == [([0, 1, 2, 3, 4, 5],)]
+    loaded = s3.ledger("m", "event, rows_loaded")
+    assert loaded.pop("back\\slash.x") == ("reject", 0)
+    assert loaded == {name: ("load", 1) for name in names[:-1]}
+    reason = "the name of the file has a backslash"
+    assert reason in s3.output and reason in s3.rejects()[0][1]
+    s3.model("m", "s.metadata_filename AS f", file_format=CSV, on_load_error="abort")
+    if parser != "json":
+        assert reason in s3.run(ok=False)
 
 
 def test_s3_json(s3, s3_client):

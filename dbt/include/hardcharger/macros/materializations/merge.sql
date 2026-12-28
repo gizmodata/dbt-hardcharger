@@ -45,6 +45,10 @@
         merge_clause_defaults.when_not_matched_insert_by_name
     ]) -%}
 
+    {%- for clause in when_matched_clauses + when_not_matched_clauses if clause.get('mode') == 'star' -%}
+        {%- if loop.first -%}{%- do hardcharger_check_star_order(target=target, source=source) -%}{%- endif -%}
+    {%- endfor -%}
+
     {{ sql_header if sql_header is not none }}
 
     MERGE INTO {{ target }} AS DBT_INTERNAL_DEST
@@ -152,6 +156,21 @@
     RETURNING {{ merge_returning_columns if merge_returning_columns is string else merge_returning_columns | join(', ') }}
     {%- endif %}
 {% endmacro %}
+
+{# UPDATE SET * and INSERT * write by position. Refuse them if that puts a column of the model into
+   another column of the table. #}
+{% macro hardcharger_check_star_order(target, source) -%}
+    {%- set names = adapter.get_columns_in_relation(relation=target) | map(attribute='name') | list -%}
+    {%- set lowered = names | map('lower') | list -%}
+    {%- for column in adapter.get_columns_in_relation(relation=source) -%}
+        {%- set name = column.name | lower -%}
+        {%- if name in lowered and lowered.index(name) != loop.index0 -%}
+            {{ exceptions.raise_compiler_error(msg="merge_clauses: mode 'star' writes by position, but the model returns its columns in another order than " ~ target
+                ~ " has them: '" ~ column.name ~ "' is column " ~ loop.index ~ " of the model and column " ~ (lowered.index(name) + 1)
+                ~ " of the table. Use mode 'by_name' to match the columns by name, or give the model the order of the table: " ~ names | join(', ')) }}
+        {%- endif -%}
+    {%- endfor -%}
+{%- endmacro %}
 
 {% macro hardcharger_merge_clause_defaults(
     merge_update_condition,

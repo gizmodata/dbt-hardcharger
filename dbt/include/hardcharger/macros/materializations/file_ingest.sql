@@ -22,6 +22,10 @@
 
 {% macro _fi_str(value) -%}{{ return("'" ~ (value | string | replace("'", "''")) ~ "'") }}{%- endmacro %}
 
+{# A file's name (an SQL expression) for DuckDB's readers, which take every name for a glob pattern: in a name,
+   [ * and ? are only characters. Nothing escapes a backslash on S3, so such files are refused (see the plan). #}
+{% macro _fi_open(url) -%}{{ return("regexp_replace(" ~ url ~ ", '([\\[*?])', '[\\1]', 'g')") }}{%- endmacro %}
+
 {# ---------------------------------------------------------------- settings -------------- #}
 
 {# Every tuning setting and its default, in one place. A model's config wins over the project's var
@@ -253,7 +257,9 @@
       {%- set name = path[-1] | lower -%}
       {%- set numbered = modules.re.match('^c[0-9]+$', name) is not none -%}
       {%- if path | length == 1 and name in ctx.get('locals', []) -%}{{ return(node) }}{%- endif -%}
-      {%- if path | length == 1 and name in ctx['aliases'] and name not in ctx['stage_columns'] and not numbered -%}
+      {#- As in plain SQL, a column wins over an earlier alias of the same name; header_columns says which columns
+          there are. Without it only the sender knows, so _fi_parse_model asks. -#}
+      {%- if path | length == 1 and name in ctx['aliases'] and name not in ctx['stage_columns'] and not numbered and name not in (ctx.get('listed') or {}).get('owner', {}) -%}
         {%- if 'alias_refs' in ctx -%}{%- do ctx['alias_refs'].append(name) -%}{%- endif -%}
         {{ return(ctx['aliases'][name]) }}
       {%- endif -%}
@@ -387,13 +393,13 @@
     {%- do stmt['statements'][0]['node'].update({'select_list': [bare]}) -%}
     {%- do rows.append("(" ~ loop.index0 ~ ", " ~ _fi_str(tojson(stmt)) ~ ")") -%}
   {%- endfor -%}
-  {#- With names of its own, a file can have a column called like an alias of the SELECT. Which one is
-      meant is a guess (DuckDB itself takes the column), so ask. -#}
-  {%- for name in ctx['alias_refs'] if name in ctx['named'] or (name == 'user' and name not in ctx['aliases'] and ctx['named']) -%}
+  {#- Columns read by name, without a list of them: any file can have a column called like an alias of the
+      SELECT, and SQL would take the column. Harmless only if the alias is that column. -#}
+  {%- for name in ctx['alias_refs'] if ctx['named'] and not listed or name == 'user' and name not in ctx['aliases'] and ctx['named'] -%}
     {%- if name not in ctx['aliases'] -%}
       {{ exceptions.raise_compiler_error('file_ingest: "user" without the stage\'s alias is the name of the database user. Write ' ~ ctx['stage'] ~ '."user" for the column of the file, or current_user for the database user') }}
-    {%- elif ctx['aliases'][name].get('class') != 'COLUMN_REF' or ctx['aliases'][name]['column_names'][-1] != 'c' ~ ctx['named'][name]['number'] -%}
-      {{ exceptions.raise_compiler_error('file_ingest: "' ~ name ~ '" is a column of the file and also an alias in the SELECT. Write ' ~ ctx['stage'] ~ '."' ~ name ~ '" for the column of the file, or give the alias another name') }}
+    {%- elif name not in ctx['named'] or ctx['aliases'][name].get('class') != 'COLUMN_REF' or ctx['aliases'][name]['column_names'][-1] != 'c' ~ ctx['named'][name]['number'] -%}
+      {{ exceptions.raise_compiler_error('file_ingest: "' ~ name ~ '" is an alias in the SELECT and could also be a column of the file. Write ' ~ ctx['stage'] ~ '."' ~ name ~ '" for the column of the file, or repeat the expression that the alias stands for. (With header_columns the columns are known, and an alias can be used if none of them has its name)') }}
     {%- endif -%}
   {%- endfor -%}
   {%- set texts = run_query("select json_deserialize_sql(j::json) from (values " ~ rows | join(', ') ~ ") as t(i, j) order by i") -%}
@@ -411,7 +417,7 @@
   {%- set null_if = raw.get('null_if', ['\\N']) -%}
   {%- set enc = (raw.get('encoding') or 'utf-8') | lower | replace('_', '-') -%}
   {%- set f = {
-        'type': type, 'delimiter': raw.get('delimiter', ','), 'skip': raw.get('skip_header', 0) | int, 'quote': raw.get('quote') or '',
+        'type': type, 'delimiter': raw.get('delimiter', ','), 'skip': raw.get('skip_header', 0) | int, 'skip_given': 'skip_header' in raw, 'quote': raw.get('quote') or '',
         'null_if': [null_if] if null_if is string else (null_if or []), 'trim': raw.get('trim_space', false),
         'latin1': enc in ('iso-8859-1', 'iso88591', 'latin-1', 'latin1'), 'replace': raw.get('replace_invalid_characters', false),
         'escape': raw.get('escape_unenclosed_field') or ''} -%}
@@ -483,7 +489,7 @@
   {%- if f['type'] == 'json' and named -%}{{ exceptions.raise_compiler_error("file_ingest: a JSON document has one column, c1, but the model reads " ~ named | join(', ') ~ "; read a value as s.c1 ->> '$.name'") }}{%- endif -%}
   {%- if listed and not has_header -%}{{ exceptions.raise_compiler_error("file_ingest: header_columns needs a csv file_format with skip_header of 1 or more; the last skipped line is the header") }}{%- endif -%}
   {%- if (named or match == 'name') and not has_header -%}
-    {{ exceptions.raise_compiler_error("file_ingest: " ~ ("the model reads " ~ named | join(', ') ~ " by name" if named else "match_columns = 'name'") ~ ", but skip_header is 0, so the files have no header. Set skip_header if they do (the last skipped line is the header), else read the columns as c1, c2, ...") }}
+    {{ exceptions.raise_compiler_error("file_ingest: " ~ ("the model reads " ~ named | join(', ') ~ " by name" if named else "match_columns = 'name'") ~ ", but skip_header is " ~ ("0" if f['skip_given'] else "not set") ~ ", so the files have no header. Set skip_header if they do (the last skipped line is the header), else read the columns as c1, c2, ...") }}
   {%- endif -%}
   {%- if match == 'position' -%}
     {%- if listed or named -%}{{ exceptions.raise_compiler_error("file_ingest: match_columns = 'position' contradicts " ~ ("header_columns" if listed else "the names in the SELECT, " ~ named | join(', ') ~ ": a column read by position is called c1, c2, ...")) }}{%- endif -%}
@@ -494,6 +500,9 @@
       {{ exceptions.raise_compiler_error("file_ingest: the files have a header (skip_header is " ~ f['skip'] ~ "), but the model reads " ~ parsed['numbered'][:3] | join(', ') ~ (", ..." if parsed['numbered'] | length > 3 else "")
            ~ " by position. If the sender adds, drops or moves a column, the values end up in the wrong columns without an error. Either match the columns by name: write s.\"Header Name\" in place of s."
            ~ parsed['numbered'][0] ~ ", or keep the numbers and list the header in header_columns. Or, to read by position anyway, set match_columns = 'position'. See docs/file-ingest.md in dbt-hardcharger") }}
+    {%- endif -%}
+    {%- if f['type'] == 'csv' and not f['skip_given'] and used and match != 'position' -%}
+      {{ exceptions.raise_compiler_error("file_ingest: file_format has no skip_header, so nobody said whether the files have a header, and the model reads " ~ parsed['numbered'][0] ~ " by position. If they have none, set skip_header to 0. If they do, set it to the number of lines up to the header and read the columns by name (s.\"Header Name\" or header_columns). Or, to read by position whatever the files have, set match_columns = 'position'. See docs/file-ingest.md in dbt-hardcharger") }}
     {%- endif -%}
     {{ return(none) }}
   {%- endif -%}
@@ -550,6 +559,10 @@
   {{ return(h) }}
 {%- endmacro %}
 
+{# A header name for the log and the ledger: without control characters, line separators and characters
+   that change the direction of the text. #}
+{% macro _fi_shown(name) -%}{{ return(modules.re.sub('[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]', '', name)) }}{%- endmacro %}
+
 {# Match one file header (a list of names) with the expected one. Returns
      map      for c1, c2, ... the field of the file to read, or 0 for a missing column; a column the
               model doesn't read keeps its own number
@@ -573,7 +586,7 @@
       {%- endif -%}{%- endfor -%}
     {%- elif name not in h['ignore'] -%}{%- do unknown.append(position) -%}{%- endif -%}
   {%- endfor -%}
-  {%- set ns = namespace(error=none, before=0, reordered=false) -%}
+  {%- set ns = namespace(error="the header has a NUL byte; is the file UTF-16?" if '\x00' in header | join('') else none, before=0, reordered=false) -%}
   {%- set at_all = [] -%}{%- set map = [] -%}{%- set missing = [] -%}{%- set renamed = [] -%}{%- set seen = {} -%}
   {%- for names in entries -%}
     {%- set number = loop.index -%}
@@ -591,7 +604,7 @@
     {%- do map.append(position if read else number) -%}
     {%- if not position -%}{%- if read -%}{%- do missing.append(names[0]) -%}{%- endif -%}
     {%- else -%}
-      {%- if read and header[position - 1] != names[0] -%}{%- do renamed.append(names[0] ~ ' as ' ~ header[position - 1]) -%}{%- endif -%}
+      {%- if read and header[position - 1] != names[0] -%}{%- do renamed.append(names[0] ~ ' as ' ~ _fi_shown(header[position - 1])) -%}{%- endif -%}
       {%- if position < ns.before -%}{%- set ns.reordered = true -%}{%- endif -%}
       {%- set ns.before = position -%}
     {%- endif -%}
@@ -605,15 +618,15 @@
     {%- set hi = right[0] if right else header | length + 1 -%}
     {%- for u in unknown -%}
       {%- if not ns.error and not h['listed'] -%}
-        {%- set others = [] -%}{%- for x in unknown -%}{%- do others.append("'" ~ header[x - 1] ~ "'") -%}{%- endfor -%}
+        {%- set others = [] -%}{%- for x in unknown -%}{%- do others.append("'" ~ _fi_shown(header[x - 1]) ~ "'") -%}{%- endfor -%}
         {%- set ns.error = "header lacks '" ~ entries[i][0] ~ "'. If it was renamed, add the new name to header_aliases; it could be " ~ others[:8] | join(', ') ~ (' or one of ' ~ (others | length - 8) ~ ' more' if others | length > 8 else '')
               ~ ". If these files never had it, list the header in header_columns, and it is read as NULL" -%}
       {%- elif not ns.error and (lo > hi or lo < u < hi) -%}
-        {%- set ns.error = "header lacks '" ~ entries[i][0] ~ "' and has an unknown '" ~ header[u - 1] ~ "' in its place: if it was renamed, add the new name as an alias in header_columns, else add it to header_ignore" -%}
+        {%- set ns.error = "header lacks '" ~ entries[i][0] ~ "' and has an unknown '" ~ _fi_shown(header[u - 1]) ~ "' in its place: if it was renamed, add the new name as an alias in header_columns, else add it to header_ignore" -%}
       {%- endif -%}
     {%- endfor -%}
   {%- endif -%}{%- endfor -%}
-  {%- set extra = [] -%}{%- for u in unknown -%}{%- do extra.append(header[u - 1] or '(no name)') -%}{%- endfor -%}
+  {%- set extra = [] -%}{%- for u in unknown -%}{%- do extra.append(_fi_shown(header[u - 1]) or '(no name)') -%}{%- endfor -%}
   {%- set notes = [] -%}
   {%- if missing -%}{%- do notes.append('missing: ' ~ missing | join(', ')) -%}{%- endif -%}
   {%- if not h['listed'] -%}{%- set ns.reordered = false -%}{%- set extra = [] -%}{%- endif -%}
@@ -630,6 +643,13 @@
 {%- endmacro %}
 
 {% macro _fi_clean_header(x) -%}{{ return("regexp_replace(ltrim(coalesce(" ~ x ~ ", ''), chr(65279)), '\\r$', '')") }}{%- endmacro %}
+
+{# Say in the log which files of a batch are not loaded, or read by position after all, and why. #}
+{% macro _fi_tell_rejects(tmp, batch) -%}
+  {%- for file in run_query("select coalesce(reject, layout), count(*), arg_min(file_name, last_modified), any_value(reject) is null from " ~ tmp ~ "plan where batch = " ~ batch ~ " and (reject is not null or starts_with(layout, 'by position; ')) group by 1 order by 2 desc, 1").rows -%}
+    {{ log(model.name ~ ": WARNING: " ~ file[1] ~ " file(s) " ~ ("read" if file[3] else "not loaded, and tried again by the next run") ~ ", for example " ~ file[2] ~ ": " ~ file[0], info=True) }}
+  {%- endfor -%}
+{%- endmacro %}
 
 {# The header line of a file, from its text. #}
 {% macro _fi_header_line(f) -%}
@@ -657,7 +677,7 @@
   {%- set files = "select url, size from " ~ tmp ~ "plan where parser <> 'large' and " ~ strange -%}
   {%- set n = run_query("select count(*) from (" ~ files ~ ")").rows[0][0] | int -%}
   {%- if not n -%}{{ return({}) }}{%- endif -%}
-  {%- do _fi_read_text("create or replace temp table " ~ tmp ~ "moved as", files, n, slices, _fi_text(f), "'exact'", "'exact'") -%}
+  {%- do _fi_read_text("create or replace temp table " ~ tmp ~ "moved as", files, n, slices, _fi_text(f), "'exact'", "'exact'", f=f) -%}
   {%- do _fi_skip_changed(tmp, "select url, size, last_modified from " ~ tmp ~ "moved") -%}
   {#- Line 0 is the first record, which may be longer than the first line. -#}
   {%- do run_query("create or replace temp table " ~ tmp ~ "top as select url, line_no, " ~ _fi_clean_header('line') ~ " as line from (
@@ -689,8 +709,8 @@
    per run (told). Text of a header that is not recognised is never shown: it may be data. #}
 {% macro _fi_read_headers(tmp, batch, f, h, grammar, width, told, slices) -%}
   {%- set lines = ["select url, header from " ~ tmp ~ "text"] -%}
-  {%- for file in run_query("select url from " ~ tmp ~ "plan where batch = " ~ batch ~ " and parser = 'large'").rows -%}
-    {%- do lines.append("select " ~ _fi_str(file[0]) ~ " as url, (select line from read_csv(" ~ _fi_str(file[0]) ~ ", auto_detect = false, header = false, delim = chr(31), quote = '', escape = '', skip = " ~ (f['skip'] - 1)
+  {%- for file in run_query("select url, " ~ _fi_open('url') ~ " from " ~ tmp ~ "plan where batch = " ~ batch ~ " and parser = 'large'").rows -%}
+    {%- do lines.append("select " ~ _fi_str(file[0]) ~ " as url, (select line from read_csv(" ~ _fi_str(file[1]) ~ ", auto_detect = false, header = false, delim = chr(31), quote = '', escape = '', skip = " ~ (f['skip'] - 1)
           ~ ", columns = {'line': 'VARCHAR'}, strict_mode = false, ignore_errors = true, parallel = false" ~ (", encoding = 'latin-1'" if f['latin1'] else '') ~ ") limit 1) as header") -%}
   {%- endfor -%}
   {%- if not run_query("select 1 from duckdb_tables() where temporary and table_name = '" ~ tmp ~ "text'").rows | length -%}{%- set lines = lines[1:] -%}{%- endif -%}
@@ -734,9 +754,6 @@
     {#- Only the exact parser knows how many fields a row has. -#}
     {%- do run_query("update " ~ tmp ~ "plan set reject = 'row_layouts needs the text of the file, which is not read for compressed files and files over exact_parser_max_mb' where batch = " ~ batch ~ " and parser = 'large' and reject is null") -%}
   {%- endif -%}
-  {%- for file in run_query("select coalesce(reject, layout), count(*), arg_min(file_name, last_modified), any_value(reject) is null from " ~ tmp ~ "plan where batch = " ~ batch ~ " and (reject is not null or starts_with(layout, 'by position; ')) group by 1 order by 2 desc, 1").rows -%}
-    {{ log(model.name ~ ": WARNING: " ~ file[1] ~ " file(s) " ~ ("read" if file[3] else "not loaded, and tried again by the next run") ~ ", for example " ~ file[2] ~ ": " ~ file[0], info=True) }}
-  {%- endfor -%}
   {%- do run_query("update " ~ tmp ~ "plan set parser = null where batch = " ~ batch ~ " and reject is not null; drop table " ~ tmp ~ "headers; drop table " ~ tmp ~ "lines; drop table if exists " ~ tmp ~ "found") -%}
   {{ return(maps) }}
 {%- endmacro %}
@@ -762,7 +779,7 @@
   {%- set q = _fi_rx(f['quote']) if f['quote'] else '' -%}
   {%- set ch = '[^' ~ q ~ d ~ '\\r\\n]' -%}
   {%- set any_quoted = q ~ '(?:[^' ~ q ~ ']|' ~ q ~ q ~ ')*' ~ q ~ '|' if q else '' -%}
-  {%- set head = ('(?:(?:[^' ~ q ~ '\\n]' ~ ('|' ~ q ~ '[^' ~ q ~ '\\n]*' ~ q if q else '') ~ ')*\\n){' ~ f['skip'] ~ '}') if f['skip'] else '' -%}
+  {%- set head = ('(?:(?:[^' ~ q ~ '\\r\\n]' ~ ('|' ~ q ~ '[^' ~ q ~ '\\r\\n]*' ~ q if q else '') ~ ')*\\r?\\n){' ~ f['skip'] ~ '}') if f['skip'] else '' -%}
   {%- if f['trim'] -%}
     {%- set ink = '[^' ~ q ~ d ~ '\\r\\n ]' -%}
     {%- set full_quoted = q ~ '(?:(?:[^' ~ q ~ ' ]|' ~ q ~ q ~ ')(?: *(?:[^' ~ q ~ ' ]|' ~ q ~ q ~ '))*)?' ~ q ~ '|' if q else '' -%}
@@ -828,16 +845,24 @@
 {%- endmacro %}
 
 {# (url, parser, body, size, last_modified, and header if asked for) of some of a batch's files. files: a query for url and size.
+   For CSV (f), also stray: whether a skipped line has a CR that doesn't end it. Then nobody knows which lines to skip.
    - A UNION ALL of slices, because one read_blob call hands all its files to a single thread.
    - GROUP BY, although url is unique: CREATE TABLE AS keeps the order of its input, and for a UNION of
      table functions DuckDB does that by reading one file after another (25 times slower). #}
-{% macro _fi_read_text(into, files, count, slices, body, parser, keep_body, header=none, columns=none) -%}
+{% macro _fi_read_text(into, files, count, slices, body, parser, keep_body, header=none, columns=none, f=none) -%}
+  {%- set csv = f and f['type'] == 'csv' -%}
   {%- set k = [slices, count] | min -%}
-  {%- do run_query("set variable fi_slices = (select list(l order by s) from (select s, list(url) as l from (select url, (row_number() over (order by size desc, url) - 1) % " ~ k ~ " as s from (" ~ files ~ ")) group by s))") -%}
+  {%- do run_query("set variable fi_slices = (select list(l order by s) from (select s, list(" ~ _fi_open('url') ~ ") as l from (select url, (row_number() over (order by size desc, url) - 1) % " ~ k ~ " as s from (" ~ files ~ ")) group by s))") -%}
+  {#- Line ends that are all CR, as on very old Macs, become LF. DuckDB's reader would see the CRs, so 'exact'. -#}
+  {%- set lf = "select * replace (case when cr then replace(body, chr(13), chr(10)) else body end as body) from (select *, case when contains(body, chr(10)) then false else coalesce(contains(body, chr(13)), false) end as cr from (%s))" if csv else "%s" -%}
+  {%- set parser = "case when cr then 'exact' else " ~ parser ~ " end" if csv else parser -%}
+  {%- set skipped = "regexp_extract(body, " ~ _fi_str('^(?:[^\n]*(?:\n|$)){' ~ f['skip'] ~ '}') ~ ")" if csv and f['skip'] else none -%}
+  {%- if skipped and f['quote'] -%}{%- set q = _fi_rx(f['quote']) -%}{%- set skipped = "regexp_replace(" ~ skipped ~ ", " ~ _fi_str(q ~ '[^' ~ q ~ ']*' ~ q) ~ ", '', 'g')" -%}{%- endif -%}
+  {%- set stray = "regexp_matches(" ~ skipped ~ ", '\\r[^\\n]')" if skipped else "false" -%}
   {%- set reads = [] -%}
   {%- for i in range(1, k + 1) -%}{%- do reads.append("select filename as url, " ~ body ~ " as body, octet_length(content) as size, last_modified from read_blob(getvariable('fi_slices')[" ~ i ~ "])") -%}{%- endfor -%}
-  {%- do run_query(into ~ " select url, any_value(parser) as parser, any_value(case when parser in (" ~ keep_body ~ ") then body end) as body, any_value(size) as size, any_value(last_modified) as last_modified" ~ (", any_value(header) as header" if header else '') ~ " from (select *, " ~ (header ~ " as header, " ~ columns ~ " as header_width, " if header else '') ~ parser ~ " as parser from ("
-        ~ reads | join(' union all ') ~ ")) group by url") -%}
+  {%- do run_query(into ~ " select url, any_value(parser) as parser, any_value(case when parser in (" ~ keep_body ~ ") then body end) as body, any_value(size) as size, any_value(last_modified) as last_modified" ~ (", any_value(header) as header" if header else '') ~ (", bool_or(stray) as stray" if csv else '') ~ " from (select *, " ~ (stray ~ " as stray, " if csv else '') ~ (header ~ " as header, " ~ columns ~ " as header_width, " if header else '') ~ parser ~ " as parser from ("
+        ~ lf | replace('%s', reads | join(' union all ')) ~ ")) group by url") -%}
 {%- endmacro %}
 
 {# SQL value of one raw field text in the exact parser. #}
@@ -867,6 +892,78 @@
 
 {# ---------------------------------------------------------------- one batch ------------- #}
 
+{# DuckDB's reader says nothing when a quote is opened and never closed: with parallel = false, which files with
+   line ends inside quotes need, it drops the rest of the file. (Without it, it reports the quote but fails on
+   those files.) So the files it read unchecked (of one map_id, in the table that has their rows) are read
+   once more as plain lines, and every line has to be accounted for:
+     lines = rows + rejected records + lines that continue a quoted value of a record.
+   Files with only lines that are whole records, nearly all, need nothing more; and without a quote
+   character this can't happen. A file that fails is rejected as a whole, because nobody knows which of
+   its rows are right. It does the same for files without a single row: they must have no line either. #}
+{% macro _fi_check_unchecked(tmp, batch, parser, map_id, table, f, opts, columns, suffix, skip_errors) -%}
+  {%- set mine = "batch = " ~ batch ~ " and parser in (" ~ parser ~ ") and map_id = " ~ map_id ~ " and reject is null" -%}
+  {%- set quoted = f['quote'] and parser == "'large'" -%}
+  {%- set empty = "url not in (select url from " ~ tmp ~ table ~ ")" -%}
+  {%- set some = mine if quoted else mine ~ " and " ~ empty -%}
+  {%- if not run_query("select 1 from " ~ tmp ~ "plan where " ~ some ~ " limit 1").rows | length -%}{{ return('') }}{%- endif -%}
+  {%- set files = "set variable fi_files = (select list(" ~ _fi_open('url') ~ " order by last_modified, url) from " ~ tmp ~ "plan where %s)" -%}
+  {%- set lines = "read_csv(%s, auto_detect = false, header = false, delim = chr(31) || chr(30), quote = '', escape = '', columns = {'line': 'VARCHAR'}, strict_mode = false, parallel = false, filename = true, hive_partitioning = false"
+        ~ (", encoding = 'latin-1'" if f['latin1'] else '') ~ "%r)" -%}
+  {%- set record = _fi_str(_fi_grammar({'delimiter': f['delimiter'], 'quote': f['quote'], 'trim': false, 'escape': ''})['record']) -%}
+  {%- do run_query(files | replace('%s', some)) -%}
+  {%- set reported = ", ignore_errors = true, store_rejects = true, rejects_table = '" ~ tmp ~ "unread', rejects_scan = '" ~ tmp ~ "unread_in'" -%}
+  {%- do run_query(_fi_drop_sql(tmp, ['unread', 'unread_in'])) -%}
+  {%- do run_query("create or replace temp table " ~ tmp ~ "lines as select filename as url, " ~ ("coalesce(trim(line, chr(9) || ' '), '') <> ''" if f['type'] == 'json' else "line is not null") ~ " as ink, " ~ ("line is not null and not regexp_full_match(line, " ~ record ~ ")" if quoted else "false") ~ " as odd, " ~ ("case when contains(line, " ~ _fi_str(f['quote']) ~ ") then line end" if quoted else "null::varchar") ~ " as line from " ~ lines | replace('%s', "getvariable('fi_files')") | replace('%r', reported)) -%}
+  {#- n: the number of a line in its file. -#}
+  {%- set lined = "(select l.url, l.ink, l.odd, l.line, l.rowid - b.first_rid + 1 as n from " ~ tmp ~ "lines as l join (select url, min(rowid) as first_rid from " ~ tmp ~ "lines group by url) as b using (url))" -%}
+  {#- A line that isn't UTF-8 is not among them, but is reported. bad_end: it is the last one. -#}
+  {%- set last = "coalesce(bad_line >= last_line + invalid and bad_line > " ~ f['skip'] ~ ", false)" -%}
+  {%- set found = "(select * replace (lines + coalesce(invalid, 0) as lines, odd or invalid is not null as odd, case when " ~ last ~ " then not regexp_full_match(bad_text, " ~ record ~ ") else last_odd end as last_odd, case when " ~ last ~ " then bad_text else last_text end as last_text), " ~ last ~ " as bad_end from (select url, count(*) filter (ink and n > " ~ f['skip'] ~ ") as lines, coalesce(bool_or(odd and n > " ~ f['skip'] ~ "), false) as odd, arg_max(line, n) filter (ink) as last_text, coalesce(bool_or(odd and n <= " ~ f['skip'] ~ "), false) as odd_top, coalesce(max(n) filter (ink), 0) as last_line, coalesce(arg_max(odd and n > " ~ f['skip'] ~ ", n) filter (ink), false) as last_odd from " ~ lined ~ " group by url) left join (select s.file_path as url, count(distinct r.line) as invalid, max(r.line) as bad_line, trim(arg_max(r.csv_line, r.line), chr(13) || chr(10)) as bad_text from " ~ tmp ~ "unread_lines as r join " ~ tmp ~ "unread_lines_in as s using (scan_id, file_id) group by 1) using (url))" -%}
+  {%- do run_query("create or replace temp table " ~ tmp ~ "unread_lines as from " ~ tmp ~ "unread; create or replace temp table " ~ tmp ~ "unread_lines_in as from " ~ tmp ~ "unread_in") -%}
+  {%- set has_rejects = quoted and skip_errors -%}
+  {%- set rejected = "select s.file_path as url, r.line, regexp_extract(r.csv_line, '[^\\r\\n]*[\\r\\n]*$') as last_text from " ~ tmp ~ "rejects" ~ suffix ~ " as r join " ~ tmp ~ "scans" ~ suffix ~ " as s using (scan_id, file_id)" if has_rejects else "select null::varchar as url, null::bigint as line, null::varchar as last_text where false" -%}
+  {%- do run_query("create or replace temp table " ~ tmp ~ "inside as select ''::varchar as url, 0::bigint as more, 0::bigint as ends where false") -%}
+  {%- set odd = mine ~ " and url in (select url from " ~ found ~ " where odd)" -%}
+  {%- if quoted and run_query("select 1 from " ~ tmp ~ "plan where " ~ odd ~ " limit 1").rows | length -%}
+    {#- Lines inside the values of each row: ends counts them all, more those that are not blank. A row with a
+        byte that isn't UTF-8, maybe in a column that the model doesn't read, is only here with its text. -#}
+    {%- set text = "concat_ws('|', " ~ columns | join(', ') ~ ")" -%}
+    {%- do run_query(files | replace('%s', odd)) -%}
+    {%- set count = "len(regexp_extract_all(%s, '(?:\\r\\n|\\r|\\n)(?:[^\\r\\n]|$)')), len(regexp_extract_all(%s, '\\r\\n|\\r|\\n'))" -%}
+    {%- do run_query(_fi_drop_sql(tmp, ['unread', 'unread_in'])) -%}
+    {%- do run_query("insert into " ~ tmp ~ "inside select filename, " ~ count | replace('%s', text) ~ " from read_csv(" ~ opts ~ reported ~ ")") -%}
+    {%- do run_query("insert into " ~ tmp ~ "inside select url, more, null from (select distinct s.file_path as url, r.line, " ~ count | replace('%s', "trim(r.csv_line, chr(13) || chr(10))") | replace(', len(', ' as more, len(') ~ " as ends from " ~ tmp ~ "unread as r join " ~ tmp ~ "unread_in as s using (scan_id, file_id) where r.error_type::varchar = 'INVALID ENCODING')") -%}
+  {%- endif -%}
+  {%- set lost = run_query("select p.url, f.url is null, coalesce(f.lines, 0) - coalesce(t.n, 0) - coalesce(j.n, 0) - coalesce(i.more, 0), f.last_line, (f.last_odd or not f.bad_end and coalesce(i.last_ends, 0) > 0) and not coalesce(j.last_text = f.last_text, false), coalesce(i.last_ends, 0), " ~ _fi_open('p.url') ~ ", coalesce(t.n, 0), f.odd_top, f.bad_end
+        from " ~ tmp ~ "plan as p left join " ~ found ~ " as f using (url)
+        left join (select url, count(*) as n from " ~ tmp ~ table ~ " group by url) as t using (url)
+        left join (select url, sum(more) as more, arg_max(ends, rowid) filter (ends is not null) as last_ends from " ~ tmp ~ "inside group by url) as i using (url)
+        left join (select url, count(distinct line) as n, trim(arg_max(last_text, line), chr(13) || chr(10)) as last_text from (" ~ rejected ~ ") group by url) as j using (url)
+        where " ~ some | replace('url not in', 'p.url not in')
+        ~ " and (f.url is null or f.lines > coalesce(t.n, 0) + coalesce(j.n, 0) + coalesce(i.more, 0) or f.last_odd or f.odd_top or i.last_ends > 0)").rows -%}
+  {%- for file in lost -%}
+    {%- set ns = namespace(reject=none) -%}
+    {%- if file[1] -%}
+      {%- set ns.reject = 'the file was listed, but the server did not find it when it was read' -%}
+    {%- elif file[8] -%}
+      {%- set ns.reject = 'the header, or a line above it, opens a quote and does not close it' -%}
+    {%- elif file[2] | int > 0 and not quoted -%}
+      {%- set ns.reject = "the reader found no row in the file, though it has " ~ file[2] ~ " line(s) that are not blank" -%}
+    {%- elif file[2] | int > 0 -%}
+      {%- set ns.reject = "irregular quotes, probably one that is never closed: only " ~ file[7] ~ " row(s) could be read, and " ~ file[2] ~ " more line(s) would be lost" -%}
+    {%- elif file[4] and (file[9] or not run_query("select regexp_full_match(string_agg(coalesce(line, ''), chr(10) order by n), " ~ record ~ ") from (select line, row_number() over () as n from " ~ lines | replace('%s', _fi_str(file[6])) | replace('%r', ', ignore_errors = true') ~ ") where n between " ~ (file[3] | int - file[5] | int) ~ " and " ~ file[3]).rows[0][0]) -%}
+      {#- The last record isn't whole, and the reader didn't say so. (If it has several lines, the last
+          one may look whole by itself.) -#}
+      {%- set ns.reject = "a quote in the last record is never closed" -%}
+    {%- endif -%}
+    {%- if ns.reject -%}
+      {%- if quoted and not file[1] -%}{%- set ns.reject = ns.reject ~ ". Correct the file, or send it uncompressed and smaller than exact_parser_max_mb: then only the bad row is rejected" -%}{%- endif -%}
+      {%- do run_query("update " ~ tmp ~ "plan set parser = null, reject = " ~ _fi_str(ns.reject) ~ " where url = " ~ _fi_str(file[0]) ~ "; delete from " ~ tmp ~ table ~ " where url = " ~ _fi_str(file[0])) -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {%- do run_query(_fi_drop_sql(tmp, ['lines', 'inside', 'unread', 'unread_in', 'unread_lines', 'unread_lines_in'])) -%}
+{%- endmacro %}
+
 {# Parse the files of a batch into temp tables. Returns the SELECT statements whose union is the
    stage (metadata_* columns, c1..cN, __fi_error). Row numbers come from the rowid of the temp
    tables: their insertion order is file order, and read_csv has no row number of its own. #}
@@ -878,8 +975,8 @@
 
   {#- Small files are read whole and classified. The reader that then parses them finds them in DuckDB's
       cache of remote files. Compressed files are left to DuckDB's readers. -#}
-  {%- set small = "batch = " ~ batch ~ " and size <= " ~ max_exact_bytes ~ " and not regexp_matches(url, '[.](gz|zst|bz2)$')" -%}
-  {%- set counts = run_query("select count(*) filter (" ~ small ~ "), count(*) filter (batch = " ~ batch ~ " and not (" ~ small ~ ")) from " ~ tmp ~ "plan").rows[0] -%}
+  {%- set small = "batch = " ~ batch ~ " and reject is null and size <= " ~ max_exact_bytes ~ " and not regexp_matches(url, '[.](gz|zst|bz2)$')" -%}
+  {%- set counts = run_query("select count(*) filter (" ~ small ~ "), count(*) filter (batch = " ~ batch ~ " and reject is null and not (" ~ small ~ ")) from " ~ tmp ~ "plan").rows[0] -%}
   {%- set n_small = counts[0] | int -%}
   {%- set n_large = counts[1] | int -%}
   {%- if n_small -%}
@@ -897,26 +994,31 @@
       {%- set parser = "'exact'" if f['latin1'] else "case when length(body) < " ~ min_fast_bytes ~ " then 'exact' else " ~ _fi_classify_csv(f, 'header_width' if h else none) ~ " end" -%}
       {%- set keep = "'exact'" -%}
     {%- endif -%}
-    {%- do _fi_read_text(create, files, n_small, slices, _fi_convert_text(f) if f['latin1'] else "try(decode(content))", parser, keep, header, columns) -%}
+    {%- do _fi_read_text(create, files, n_small, slices, _fi_convert_text(f) if f['latin1'] else "try(decode(content))", parser, keep, header, columns, f) -%}
     {%- if not f['latin1'] -%}
       {%- set invalid = "select url, size from " ~ tmp ~ "plan where url in (select url from " ~ tmp ~ "text where body is null and parser in ('exact', 'invalid'))" -%}
       {%- set n_invalid = run_query("select count(*) from (" ~ invalid ~ ")").rows[0][0] | int -%}
       {%- if n_invalid -%}
-        {%- do _fi_read_text("create or replace temp table " ~ tmp ~ "converted as", invalid, n_invalid, slices, _fi_convert_text(f), json_parser if f['type'] == 'json' else "'exact'", keep, header, columns) -%}
+        {%- do _fi_read_text("create or replace temp table " ~ tmp ~ "converted as", invalid, n_invalid, slices, _fi_convert_text(f), json_parser if f['type'] == 'json' else "'exact'", keep, header, columns, f) -%}
         {%- do run_query("delete from " ~ tmp ~ "text where url in (select url from " ~ tmp ~ "converted); insert into " ~ tmp ~ "text by name select * from " ~ tmp ~ "converted; drop table " ~ tmp ~ "converted") -%}
       {%- endif -%}
     {%- endif -%}
     {%- do _fi_skip_changed(tmp, "select url, size, last_modified from " ~ tmp ~ "text") -%}
     {%- do run_query("update " ~ tmp ~ "plan as p set parser = t.parser from " ~ tmp ~ "text as t where p.url = t.url") -%}
+    {%- if f['type'] == 'csv' and f['skip'] -%}
+      {%- do run_query("update " ~ tmp ~ "plan set parser = null, reject = 'the header, or a line above it, contains a carriage return: some lines of the file end in CR, others in LF' where url in (select url from " ~ tmp ~ "text where stray); delete from " ~ tmp ~ "text where stray") -%}
+    {%- endif -%}
   {%- endif -%}
   {%- if n_large -%}
-    {%- do run_query("update " ~ tmp ~ "plan set parser = " ~ ("'json_stream'" if f['type'] == 'json' else "'large'") ~ " where batch = " ~ batch ~ " and parser is null") -%}
+    {%- do run_query("update " ~ tmp ~ "plan set parser = " ~ ("'json_stream'" if f['type'] == 'json' else "'large'") ~ " where batch = " ~ batch ~ " and parser is null and reject is null and not (" ~ small ~ ")") -%}
   {%- endif -%}
+  {#- read_blob says nothing about a name it doesn't find. A file nobody read must not count as loaded. -#}
+  {%- do run_query("update " ~ tmp ~ "plan set reject = 'the file was listed, but the server did not find it when it was read' where batch = " ~ batch ~ " and parser is null and reject is null") -%}
   {%- set maps = _fi_read_headers(tmp, batch, f, h, grammar, width, told, slices) if h else {0: range(1, width + 1) | list} -%}
   {%- set parsers = {} -%}
   {%- for r in run_query("select parser, count(*) from " ~ tmp ~ "plan where batch = " ~ batch ~ " group by parser").rows -%}{%- do parsers.update({r[0]: r[1] | int}) -%}{%- endfor -%}
 
-  {%- set file_list = "set variable fi_files = (select list(url order by last_modified, url) from " ~ tmp ~ "plan where batch = " ~ batch ~ " and parser in (%s))" -%}
+  {%- set file_list = "set variable fi_files = (select list(" ~ _fi_open('url') ~ " order by last_modified, url) from " ~ tmp ~ "plan where batch = " ~ batch ~ " and parser in (%s))" -%}
   {#- With header_columns, files that need another mapping of fields to columns are read in a group of their own. -#}
   {%- set numbered = " from (select *, rowid as rid from " ~ tmp ~ "%s) as r join (select url, min(rowid) as first_rid from " ~ tmp ~ "%s group by url) as b using (url) join " ~ tmp ~ "plan as p using (url)" -%}
 
@@ -954,6 +1056,7 @@
     {%- if parsers.get('json_stream') -%}
       {%- do run_query(file_list | replace('%s', "'json_stream'")) -%}
       {%- do run_query("create temp table " ~ tmp ~ "large as select filename as url, json as c1, json" ~ fields ~ " as __fi_j from read_json_objects(getvariable('fi_files'), format = 'unstructured', filename = true, hive_partitioning = false, maximum_object_size = 134217728)") -%}
+      {%- do _fi_check_unchecked(tmp, batch, "'json_stream'", 0, 'large', f, none, none, '', skip_errors) -%}
       {%- do sources.append("select " ~ meta | replace('%s', 'r.rid - b.first_rid + 1') ~ ", r.c1, r.__fi_j, null::varchar as __fi_error" ~ numbered | replace('%s', 'large')) -%}
     {%- endif -%}
     {{ return({'sources': sources or [no_files ~ ", null::json as c1, null::varchar[] as __fi_j, null::varchar as __fi_error where false"], 'rejects': none, 'used': []}) }}
@@ -986,6 +1089,7 @@
       {%- set table = 'fast' ~ suffix -%}{%- do used.append(table) -%}
       {%- do run_query(group_files | replace('%s', "'fast', 'fast_trim'")) -%}
       {%- do run_query("create temp table " ~ tmp ~ table ~ " as select filename as url, " ~ columns | join(', ') ~ " from read_csv(" ~ opts ~ ", strict_mode = false, columns = {" ~ cols | join(', ') ~ "})") -%}
+      {%- do _fi_check_unchecked(tmp, batch, "'fast', 'fast_trim'", map_id, table, f, none, none, suffix, skip_errors) -%}
       {%- do sources.append("select " ~ meta | replace('%s', 'r.rid - b.first_rid + 1') ~ ", " ~ values | join(', ') ~ ", null::varchar as __fi_error" ~ numbered | replace('%s', table)) -%}
     {%- endif -%}
 
@@ -996,9 +1100,11 @@
       {%- set table = 'large' ~ suffix -%}{%- do used.append(table) -%}
       {%- do run_query("drop table if exists " ~ tmp ~ "rejects" ~ suffix ~ "; drop table if exists " ~ tmp ~ "scans" ~ suffix) -%}
       {%- do run_query(group_files | replace('%s', "'large'")) -%}
-      {%- do run_query("create temp table " ~ tmp ~ table ~ " as select filename as url, " ~ columns | join(', ') ~ " from read_csv(" ~ opts ~ ", strict_mode = true, columns = {" ~ cols | join(', ') ~ "}"
-            ~ (", encoding = 'latin-1'" if f['latin1'] else '')
+      {%- set strict = opts ~ ", strict_mode = true, columns = {" ~ cols | join(', ') ~ "}" ~ (", encoding = 'latin-1'" if f['latin1'] else '') -%}
+      {%- do run_query("create temp table " ~ tmp ~ table ~ " as select filename as url, " ~ columns | join(', ') ~ " from read_csv(" ~ strict
             ~ (", ignore_errors = true, store_rejects = true, rejects_table = '" ~ tmp ~ "rejects" ~ suffix ~ "', rejects_scan = '" ~ tmp ~ "scans" ~ suffix ~ "'" if skip_errors else '') ~ ")") -%}
+      {%- set all = [] -%}{%- for i in range(1, cols | length + 1) -%}{%- do all.append('c' ~ i) -%}{%- endfor -%}
+      {%- do _fi_check_unchecked(tmp, batch, "'large'", map_id, table, f, strict, all, suffix, skip_errors) -%}
       {#- The two things this parser can't do like the others must not go unnoticed. -#}
       {%- set note = '' -%}
       {%- if f['trim'] -%}
@@ -1006,16 +1112,16 @@
         {%- set n_blanks = run_query("select count(*) from " ~ tmp ~ table ~ " where " ~ (blanks | join(' or ') or 'false')).rows[0][0] | int -%}
         {%- if n_blanks -%}{%- set note = "; trim_space trimmed " ~ n_blanks ~ " row(s) in them, also where the blanks were inside quotes and should have stayed" -%}{%- endif -%}
       {%- endif -%}
-      {{ log(model.name ~ ": WARNING: " ~ group['large'] ~ " file(s), compressed or over " ~ max_exact_bytes // 1000000 ~ " MB (exact_parser_max_mb), were read without checking that they are regular (parser = 'large' in the ledger)" ~ note, info=True) }}
+      {{ log(model.name ~ ": WARNING: " ~ group['large'] ~ " file(s), compressed or over " ~ max_exact_bytes // 1000000 ~ " MB (exact_parser_max_mb), were read without checking the width of their rows (parser = 'large' in the ledger)" ~ note, info=True) }}
       {#- One small request for each file this big, to see whether it changed while it was read. -#}
-      {%- set big = run_query("select url from " ~ tmp ~ "plan where batch = " ~ batch ~ " and map_id = " ~ map_id ~ " and parser = 'large' and size > " ~ max_exact_bytes).rows -%}
+      {%- set big = run_query("select " ~ _fi_open('url') ~ " from " ~ tmp ~ "plan where batch = " ~ batch ~ " and map_id = " ~ map_id ~ " and parser = 'large' and size > " ~ max_exact_bytes).rows -%}
       {%- if big | length -%}
         {%- set urls = [] -%}{%- for file in big -%}{%- do urls.append(_fi_str(file[0])) -%}{%- endfor -%}
         {%- do _fi_skip_changed(tmp, "select filename as url, size, last_modified from read_blob([" ~ urls | join(', ') ~ "])") -%}
       {%- endif -%}
       {%- do sources.append("select " ~ meta | replace('%s', 'r.rid - b.first_rid + 1') ~ ", " ~ values | join(', ') ~ ", null::varchar as __fi_error" ~ numbered | replace('%s', table)) -%}
       {%- if skip_errors -%}
-        {%- do rejects.append("select s.file_path as url, r.line, r.error_type from " ~ tmp ~ "rejects" ~ suffix ~ " as r join " ~ tmp ~ "scans" ~ suffix ~ " as s using (scan_id, file_id)") -%}
+        {%- do rejects.append("select s.file_path as url, r.line, r.error_type from " ~ tmp ~ "rejects" ~ suffix ~ " as r join " ~ tmp ~ "scans" ~ suffix ~ " as s using (scan_id, file_id) where s.file_path in (select url from " ~ tmp ~ "plan where reject is null)") -%}
       {%- endif -%}
     {%- endif -%}
   {%- endfor -%}
@@ -1142,6 +1248,10 @@
   {{ run_hooks(pre_hooks, inside_transaction=False) }}
   {{ run_hooks(pre_hooks, inside_transaction=True) }}
 
+  {%- if config.get('contract') and config.get('contract').enforced -%}
+    {{ log(model.name ~ ": WARNING: the enforced contract is ignored: file_ingest checks neither its columns and types nor its constraints", info=True) }}
+  {%- endif -%}
+
   {#- What the model produces: names and types, from the SELECT over an empty stage. -#}
   {%- do _fi_create_date_macros() -%}
   {%- set listed = _fi_header_names(config.get('header_columns')) if config.get('header_columns') else none -%}
@@ -1218,7 +1328,8 @@
         select *, sum(size) over w - size as bytes_before, row_number() over w - 1 as files_before from pending window w as (order by last_modified, url)
       )
       select url, file_name, size, last_modified, md5(file_name || '|' || size || '|' || last_modified) as content_key, now() as scan_time,
-             dense_rank() over (order by bytes_before // " ~ settings['batch_max_mb'] * 1000000 ~ ", files_before // " ~ settings['batch_max_files'] ~ ") as batch, null::varchar as parser, null::varchar as layout, 0 as map_id, null::int as width, null::varchar as reject
+             dense_rank() over (order by bytes_before // " ~ settings['batch_max_mb'] * 1000000 ~ ", files_before // " ~ settings['batch_max_files'] ~ ") as batch, null::varchar as parser, null::varchar as layout, 0 as map_id, null::int as width,
+             case when contains(url, '://') and contains(url, '\\') then 'the name of the file has a backslash, and the server can''t open such a name; rename the file' end as reject
       from running") -%}
   {%- set todo = run_query("select count(*), coalesce(max(batch), 0), coalesce(sum(size), 0) // 1000000 from " ~ tmp ~ "plan").rows[0] -%}
   {%- set batches = todo[1] | int -%}
@@ -1253,9 +1364,10 @@
   {%- endif -%}
   {%- for batch in range(1, batches + 1) -%}
     {#- Temp tables live in memory, so each goes as soon as it has been used. -#}
-    {%- do run_query(_fi_drop_sql(tmp, ['text', 'fast', 'large', 'rec', 'exact', 'out'])) -%}
+    {%- do run_query(_fi_drop_sql(tmp, ['text', 'fast', 'large', 'rec', 'exact', 'out', 'lines', 'inside', 'unread', 'unread_in', 'unread_lines', 'unread_lines_in'])) -%}
     {%- set slices = settings['read_slices'] or run_query("select greatest(16, current_setting('threads')::bigint)").rows[0][0] -%}
     {%- set read = _fi_read_batch(tmp, batch, f, grammar, parsed['width'], parsed['paths'], ([settings['exact_parser_max_mb'], 64] | min if f['type'] == 'json' else settings['exact_parser_max_mb']) * 1000000, settings['fast_parser_min_kb'] * 1000, slices | int, skip_errors, header, told) -%}
+    {%- do _fi_tell_rejects(tmp, batch) -%}
     {%- do run_query("create temp table " ~ tmp ~ "out as select __fi_file, __fi_row, case when __fi_error is not null then __fi_error " ~ failed | join(' ') ~ " end as __fi_error, " ~ outer | join(', ')
           ~ " from (select metadata_filename as __fi_file, metadata_file_row_number as __fi_row, __fi_error, " ~ inner | join(', ')
           ~ " from (" ~ read['sources'] | join(' union all ') ~ ") as " ~ adapter.quote(parsed['alias']) ~ ")") -%}
@@ -1276,11 +1388,11 @@
       {%- do prelude.append(_fi_start_row_sql(ledger, key, generation)) -%}
       {%- set totals.recorded = generation -%}
     {%- endif -%}
-    {#- Files whose header could not be matched are recorded as 'reject', which does not count as loaded:
+    {#- Files that could not be read with certainty are recorded as 'reject', which does not count as loaded:
         each run tries them again, and records them again only if the reason changed. -#}
     {%- set new_reject = "p.reject is not null and not exists (select 1 from " ~ ledger ~ " as l where l.target = " ~ _fi_str(key) ~ " and l.generation = " ~ _fi_str(generation)
           ~ " and l.event = 'reject' and l.file_name = p.file_name and l.last_modified = p.last_modified and l.file_size = p.size and l.first_error = p.reject)" -%}
-    {%- set n = run_query("select count(*) filter (p.reject is null), count(*) filter (" ~ new_reject ~ ") from " ~ tmp ~ "plan as p where p.batch = " ~ batch).rows[0] if header else [1, 0] -%}
+    {%- set n = run_query("select count(*) filter (p.reject is null), count(*) filter (" ~ new_reject ~ ") from " ~ tmp ~ "plan as p where p.batch = " ~ batch).rows[0] -%}
     {#- What the ledger must still say when the batch commits. Creating the table conflicts with other
         runs by itself, so the first batch of a fresh load needs no check. -#}
     {%- set load_sql -%}
@@ -1293,15 +1405,15 @@
         where p.batch = {{ batch }} and l.target = {{ _fi_str(key) }} and l.generation = {{ _fi_str(generation) }} and l.event = 'load';{% endif %}
       insert into {{ target_relation }} by name select {{ out_cols | join(', ') }} from {{ tmp }}out where __fi_error is null;
       insert into {{ ledger }} by name
-        select {{ _fi_str(key) }} as target, {{ _fi_str(generation) }} as generation, {{ "case when p.reject is null then 'load' else 'reject' end" if header else "'load'" }} as event, p.file_name, p.last_modified, p.size as file_size,
+        select {{ _fi_str(key) }} as target, {{ _fi_str(generation) }} as generation, case when p.reject is null then 'load' else 'reject' end as event, p.file_name, p.last_modified, p.size as file_size,
           coalesce(o.good, 0) as rows_loaded, coalesce(o.bad, 0){{ ' + coalesce(j.n, 0)' if read['rejects'] }} as rows_rejected,
-          {{ 'coalesce(p.reject, ' if header else '(' }}{{ 'coalesce(j.first_error, o.first_error)' if read['rejects'] else 'o.first_error' }}) as first_error, p.parser,{{ ' p.layout,' if header }} now() at time zone 'UTC' as loaded_at, {{ _fi_str(invocation_id) }} as invocation_id
+          coalesce(p.reject, {{ 'coalesce(j.first_error, o.first_error)' if read['rejects'] else 'o.first_error' }}) as first_error, p.parser,{{ ' p.layout,' if header }} now() at time zone 'UTC' as loaded_at, {{ _fi_str(invocation_id) }} as invocation_id
         from {{ tmp }}plan as p
         left join (select __fi_file, count(*) filter (__fi_error is null) as good, count(__fi_error) as bad,
                      'row ' || min(__fi_row) filter (__fi_error is not null) || ': ' || arg_min(__fi_error, __fi_row) filter (__fi_error is not null) as first_error
                    from {{ tmp }}out group by 1) as o on o.__fi_file = p.file_name
         {% if read['rejects'] %}left join ({{ read['rejects'] }}) as j on j.url = p.url{% endif %}
-        where p.batch = {{ batch }}{{ " and (p.reject is null or " ~ new_reject ~ ")" if header }}{{ commit }}
+        where p.batch = {{ batch }} and (p.reject is null or {{ new_reject }}){{ commit }}
     {%- endset -%}
     {%- if n[0] | int or n[1] | int or (loop.first and prelude) -%}{%- do run_query(load_sql) -%}{%- endif -%}
     {%- set done = run_query("select coalesce(sum(rows_loaded), 0), coalesce(sum(rows_rejected), 0), count(*) from " ~ ledger ~ " as l where l.target = " ~ _fi_str(key) ~ " and l.generation = " ~ _fi_str(generation)

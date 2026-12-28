@@ -78,11 +78,14 @@ the header) is read by name, and by position only if the model says so. There ar
 | **By position** | `s.c5` | `match_columns = 'position'` |
 
 A model that has a header, reads `cN` and says neither is refused with an error that names these ways. Files without a
-header (`skip_header` 0) have only positions, so `cN` needs no setting there.
+header have only positions, so `cN` needs no setting there, but the model has to say so: `skip_header: 0`. A CSV model
+that reads `cN` with neither `skip_header` nor `match_columns = 'position'` is refused.
 
 Names are compared without case and surrounding blanks. Write a name in double quotes if it isn't a plain SQL name. With
-the stage's alias (`s.status`) a name always means the column of the file. Without it, an alias defined earlier in the
-same `SELECT` could be meant too; if both exist, the model is refused. `c1`, `c2`, … and the metadata columns are
+the stage's alias (`s.status`) a name always means the column of the file. A name without it can also be an alias defined
+earlier in the same `SELECT`. As in SQL the column wins, if `header_columns` has that name. Without `header_columns`
+nobody knows whether the files have such a column, so the model is refused, unless the alias is that same column:
+write `s.status`, or repeat the expression that the alias stands for. `c1`, `c2`, … and the metadata columns are
 reserved: to read a column that is really called `c7`, use `header_columns`.
 
 #### By name
@@ -112,6 +115,7 @@ column belongs next to which. That is why a **missing** column is treated with m
 | lacks a name, and has other columns | **not**: one of them may be the missing one under a new name | warning that lists them |
 | lacks a name, and has no other columns | with NULL in that column | says so |
 | has a name twice | **not** | warning |
+| has a NUL byte in it (is the file UTF-16?), or a CR that does not end the line | **not** | warning |
 | has fewer than half of the names, or can't be parsed | **not**, unless `header_search` or `headerless_layout` fits: it is another kind of file or has no header | warning, without showing the line, which may be data |
 
 If a file is left out because it lacks a name, add the new name to `header_aliases` if the column was renamed. If such
@@ -159,12 +163,14 @@ columns, and to hear about new ones.
   another order, anywhere in the file. A column that was renamed *and* moved looks like one missing and one unknown
   column: it becomes NULL, and the log names both.
 - A name that the list has twice, and the file too, is matched in order.
+- A NUL byte in the header, or a CR that does not end its line, rejects the file here too.
 
 For both ways by name:
 
 - **Rejected files** get a ledger row with `event = 'reject'` and the reason in `first_error`. They don't count as loaded:
   every run tries them again, so they load by themselves once the configuration fits. With `on_load_error: abort` the
   run fails instead.
+- **Header names in the log and the ledger** are shown without control characters.
 - **`on_header_mismatch: position`** (only with `header_columns`) reads the rejected cases by position, with a warning.
 - **Rows wider or narrower than their own header** are not rejected: fields are counted from
   the left, missing ones are NULL and surplus ones are ignored. The log warns with the number of rows and the ledger's
@@ -241,6 +247,9 @@ SELECT CAST(s.id AS BIGINT) AS id, s.city AS city FROM {{ external_stage() }} AS
 - Files that are not checked (compressed, or over `exact_parser_max_mb`) are rejected if `row_layouts` is set, because
   DuckDB's reader doesn't tell how wide a row is. Without `row_layouts` they are loaded and uneven rows go unnoticed.
 
+**A second header in the middle of a file** is not noticed. If it is a different one of the same width, the rows below it
+are still read by the first, and the line itself is loaded unless one of its values fails a cast.
+
 ### Settings
 
 Each of these is a model config, or for all models the var `file_ingest_<name>`. The defaults suit a server
@@ -253,7 +262,7 @@ with 16 GB of memory or more: on a smaller one lower `batch_max_mb`. "Speed" say
 | `max_batches` | all | Stop after this many batches; the next run continues |
 | `read_slices` | the server's `threads`, at least 16 | Files downloaded at once |
 | `fast_parser_min_kb` | 100 | Smaller CSV files stay with the exact parser |
-| `exact_parser_max_mb` | 1500 | Larger CSV files are not checked and go to DuckDB's reader in strict mode, with a warning in the log. For JSON the limit is never above 64 |
+| `exact_parser_max_mb` | 1500 | Larger CSV files go to DuckDB's reader in strict mode (parser `large`, see below), with a warning in the log. For JSON the limit is never above 64 |
 
 Other vars: `file_ingest_ledger_schema` and `file_ingest_ledger_table` place the ledger (default: target schema,
 `file_ingest_ledger`).
@@ -279,7 +288,11 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
   `dbt run-operation file_ingest_seed --args '{models: [my_model]}'` (without `--args`: every `file_ingest` model).
 - **Ledger size:** a run writes one `INSERT` per batch and nothing when there are no new files, so on DuckLake without
   inlining the ledger gains one small data file per load.
-- **Two runs of one model at once:** one of them fails with a conflict and loads nothing from that batch; run it again.
+- **Two runs of one model at once:** at least one of them fails, with a conflict or because another run loaded meanwhile,
+  and loads nothing from that batch. Both can fail. No file is lost or loaded twice; run it again.
+- **Files that can't be read:** a file that was listed but not found when it was read, one whose name has a backslash (S3
+  only; the server can't open it) and one with quotes that lose rows (see `large` below) get a `reject` row like a file with
+  a wrong header, in models that read by position too. A file is recorded as loaded only if a parser read it.
 - **A file replaced during a run:** if its size or time differs from the listing when it is read, the run leaves it out,
   says so in the log, and the next run loads it. One gap remains: a CSV file that goes to DuckDB's reader is read twice
   within a batch, and a replacement in the seconds between is not noticed. Its new rows are then loaded under the old
@@ -304,6 +317,10 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
 - Schema changes keep all rows. New columns are NULL in old rows until a full refresh. A type change is applied only if
   every stored value survives it; otherwise the run stops and changes nothing. `sync_all_columns` keeps a removed column
   that holds values unless `drop_removed_columns` is set.
+- Lines may end in LF, CRLF, or, on files from old systems, in CR alone. In a file without any LF every CR counts as a line
+  end, and one inside quotes becomes an LF (the `large` parser keeps it). If the lines up to the header end in CR and
+  others in LF, the file is rejected.
+- A model contract is not enforced; the log warns if there is one.
 - Zero-byte files are ignored and not recorded.
 - For JSON, `null_if` acts on the text columns that the model returns, as in Snowflake.
   The document itself keeps its values. A number or date column whose value is an empty string is not text: the cast
@@ -329,12 +346,20 @@ DuckDB's reader, the others to an exact parser written in SQL. The ledger's `par
 |---|---|
 | `fast`, `fast_trim` | Regular CSV files: DuckDB's reader |
 | `exact` | Irregular CSV files, files that are not valid UTF-8, and files under `fast_parser_min_kb` |
-| `large` | CSV files over `exact_parser_max_mb` and compressed ones: DuckDB's reader in strict mode, unchecked, with its rejected rows counted. Each batch that has such files logs a warning |
+| `large` | CSV files over `exact_parser_max_mb` and compressed ones: DuckDB's reader in strict mode, with its rejected rows counted; see below. Each batch that has such files logs a warning |
 | `json_lines` | JSON whose first line is a document. If other lines are not, documents that span lines are put together: each must begin on a line starting with `{` or `[` and end on a line with only the closing one. Lines that still are not JSON are rejected one by one |
 | `json_document` | One document over several lines |
 | `json_stream` | Any other JSON, and JSON files over 64 MB: DuckDB's reader, which fails the model on malformed JSON |
 
-Both parsers read a regular file the same way; the tests compare them on thousands of random files.
+**The `large` parser** reads a file that the server can't check first. DuckDB's reader drops the rest of a file without an
+error when a quote is opened and never closed. So the file is read a second time, as plain lines, and each line that is not
+blank must be part of a loaded or a rejected row. If lines are missing, or the last record is not whole, the whole
+file is rejected with the reason, or the run fails with `on_load_error: abort`. Uncompressed and smaller than
+`exact_parser_max_mb`, the same file loads all its rows but the bad one. Two differences from the other parsers remain:
+rows that are not as wide as their header go unnoticed, and a file that mixes LF, CRLF or bare CR line ends fails the
+model, also with `skip_row`. A model without a `quote` in its `file_format` has nothing to check; its files are read once.
+
+`fast` and `exact` read a regular file the same way; the tests compare them on thousands of random files.
 
 ## Speed
 
@@ -372,7 +397,8 @@ On the 16.7 GiB server 2000 MB batches were slower than 1000 MB ones because the
 **Large files.** A CSV file is checked whole, so it has to fit in memory: about 3.5 times its size if it is regular, up to 9
 times if it needs the exact parser. If a very large file runs out of memory, the model fails and loads nothing of that
 batch; use a larger server, or lower `exact_parser_max_mb` and accept what the `large` parser does. The check made
-files of 150 to 450 MB about 10% slower; the exact parser takes about 2.5 times as long as DuckDB's reader.
+files of 150 to 450 MB about 10% slower; the exact parser takes about 2.5 times as long as DuckDB's reader. The `large`
+parser reads its files twice: 160 MB of text, half of it compressed, took 1.7 s instead of 1.2 s from a local disk.
 
 **Killed clients.** A session whose client was killed keeps its temp tables until the server closes it. Give the server a
 session idle timeout (`HARDCHARGER_SESSION_IDLE_TIMEOUT`), or a few killed runs can fill its memory.

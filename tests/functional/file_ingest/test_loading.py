@@ -124,6 +124,27 @@ def test_overlapping_runs_of_one_model_load_once(p, on_load_error, full_refresh)
         ) == [("it's kept",)]
 
 
+def test_files_that_another_run_loaded_meanwhile_are_not_loaded_again(p):
+    """The other run commits between this one's listing and its load: no lock is in the way."""
+    p.file("m/a.csv", "h\n1\n", mtime=JAN)
+    p.model("m", "CAST(s.c1 AS BIGINT) AS id", **BY_POSITION)
+    p.run()
+    p.file("m/b.csv", "h\n2\n", mtime=JAN + 60)
+    t = f"{p.catalog}.{p.schema}"
+    other = (
+        f"begin; insert into {t}.m values (2); insert into {t}.file_ingest_ledger by name "
+        "select distinct target, generation, 'load' as event, p.file_name, p.last_modified, "
+        "p.size as file_size, 1 as rows_loaded, now() at time zone 'UTC' as loaded_at "
+        f"from {t}.file_ingest_ledger, __fi_m_plan as p; commit"
+    )
+    anchor = "    {#- What the ledger must still say when the batch commits."
+    p.change_macro(anchor, f'    {{%- do run_query("{other}") -%}}\n{anchor}')
+    assert "another run loaded some of these files meanwhile" in p.run(ok=False)
+    p.restore_macro()
+    p.run()
+    assert p.q("select list(id order by id) from @m") == [([1, 2],)]
+
+
 def test_a_run_planned_before_a_refresh_does_not_load(p):
     p.file("m/a.csv", "h\n1\n", mtime=JAN)
     p.model("m", "CAST(s.c1 AS BIGINT) AS id", **BY_POSITION)
@@ -260,7 +281,7 @@ def test_a_file_replaced_after_the_listing_waits_for_the_next_run(p, kind, batch
     p.model(
         "m",
         ("s.c1 ->> '$.a'" if kind == "json" else "s.c1") + " AS v",
-        file_format={"type": "json" if kind == "json" else "csv"},
+        file_format={"type": "json"} if kind == "json" else {"type": "csv", "skip_header": 0},
         batch_max_files=batch_files,
         exact_parser_max_mb=0 if kind == "large" else 64,
     )

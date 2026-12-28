@@ -190,3 +190,57 @@ class TestColumnOrder:
             )
             want[name + " now"] = current
         assert found == want
+
+
+def star(second: str) -> str:
+    actions = {
+        "when_matched": [{"action": "update", "mode": "star"}],
+        "when_not_matched": [{"action": "insert", "mode": "star"}],
+    }
+    config = {"incremental_strategy": "merge", "unique_key": "id", "merge_clauses": actions}
+    return incremental(config=config).replace(SECOND.format(new=""), second)
+
+
+class TestStar:
+    """merge_clauses with mode star writes by position, as in SQL: right if the model has the
+    table's order, else an error."""
+
+    catalog = TestColumnOrder.catalog
+    dbt_profile_target = TestColumnOrder.dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def project_root(tmpdir_factory, catalog):
+        return tmpdir_factory.mktemp("star-order-project")
+
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def models():
+        same = (
+            "select i as id, 'A' || i || '+' as A, 'B' || i || '+' as b, 'C' || i || '+' as c, "
+            "timestamp '2020-06-01' as ts from range(2, 5) t(i)"
+        )
+        both = star(second=SECOND.format(new=""))
+        update = "{'action': 'update', 'mode': 'star'}"
+        insert = "{'action': 'insert', 'mode': 'star'}"
+        assert update in both and insert in both
+        return {
+            "same_order.sql": star(second=same),
+            "other_order.sql": both,
+            "update_only.sql": both.replace(insert, insert.replace("star", "by_name")),
+            "insert_only.sql": both.replace(update, update.replace("star", "by_name")),
+            "by_name.sql": both.replace("star", "by_name"),
+        }
+
+    def test_star_needs_the_order_of_the_table(self, project):
+        run_dbt(args=["run"])
+        results = run_dbt(args=["run", "--vars", "second: true"], expect_pass=False)
+        failed = {r.node.name: r.message for r in results if r.status != "success"}
+        assert set(failed) == {"other_order", "update_only", "insert_only"}
+        for message in failed.values():
+            assert "'b' is column 2 of the model and column 3 of the table" in message
+            assert "Use mode 'by_name'" in message
+        for name in ("same_order", "by_name"):
+            assert TestColumnOrder.rows(project=project, name=name) == EXPECTED["merge"]
+        for name in failed:
+            assert TestColumnOrder.rows(project=project, name=name) == OLD

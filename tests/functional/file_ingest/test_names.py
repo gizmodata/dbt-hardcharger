@@ -8,18 +8,13 @@ import random
 
 import pytest
 
-from tests.functional.file_ingest.support import ALL3, BY_POSITION, CSV, JAN, abc
+from tests.functional.file_ingest.support import ALL3, BY_POSITION, CSV, JAN, PARSERS, abc
 
 #: The model of most tests: three of the files' columns, in another order than they have there.
 NAMED = (
     "s.metadata_filename AS file_name, s.metadata_file_row_number AS n, "
     'CAST(s."Order ID" AS BIGINT) AS a, s.city AS b, s."Zip Code" AS c'
 )
-PARSERS = {
-    "exact": {"fast_parser_min_kb": 100},
-    "fast": {"fast_parser_min_kb": 0},
-    "large": {"exact_parser_max_mb": 0},
-}
 
 
 @pytest.mark.parametrize("parser", PARSERS)
@@ -139,7 +134,7 @@ def test_names_in_expressions(p):
         's."select" AS kw, CAST(s.day AS DATE) AS d, TRY_CAST(day AS TIMESTAMP) AS ts, '
         "list_transform(string_split(tags, '|'), lambda t: t || upper(s.tags)) AS l, "
         "current_date IS NOT NULL AS today, coalesce(s.missing_not, 'x') IS NULL AS gone, "
-        's."s" AS own, "Größe" || kw AS joined, '
+        's."s" AS own, "Größe" || s."select" AS joined, '
         "current_user AS login, "
         "CAST(s.day AS VARCHAR(8)) AS short",
         file_format=CSV,
@@ -273,6 +268,24 @@ def test_a_header_and_numbers_need_a_choice(p):
     assert set(p.ledger("m", "layout").values()) == {(None,)}
 
 
+@pytest.mark.parametrize("file_format", [{"type": "csv"}, {}])
+def test_a_model_has_to_say_whether_the_files_have_a_header(p, file_format):
+    """Else a forgotten skip_header would be a silent choice for reading by position."""
+    p.file("m/a.csv", "id,name\n1,x\n", mtime=JAN)
+    p.model("m", "s.c1 AS a, s.c2 AS b", file_format=file_format)
+    p.run(ok=False)
+    for way_out in ("set skip_header to 0", 's."Header Name"', "match_columns = 'position'"):
+        assert way_out in p.output
+    for said in ({"file_format": {**file_format, "skip_header": 0}}, {"match_columns": "position"}):
+        p.model("m", "s.c1 AS a, s.c2 AS b", **{"file_format": file_format, **said})
+        p.run("--full-refresh")
+        assert p.q("select a, b from @m order by a") == [("1", "x"), ("id", "name")]
+    # Nothing to choose without a column.
+    p.model("m", "s.metadata_file_row_number AS n", file_format=file_format)
+    p.run("--full-refresh")
+    assert p.q("select count(*) from @m") == [(2,)]
+
+
 def test_files_without_a_header_need_no_choice(p):
     p.file("m/a.csv", "1,x,y\n2,x,y\n", mtime=JAN)
     p.file("only_metadata/a.csv", "h\n1\n", mtime=JAN)
@@ -327,7 +340,7 @@ ID = "s.id AS a"
         (
             "CAST(s.amount AS INT) AS amount, amount * 2 AS b",
             {},
-            '"amount" is a column of the file and also an alias in the SELECT',
+            '"amount" is an alias in the SELECT and could also be a column of the file',
         ),
         ("s.c1 AS a", {"header_aliases": {"id": ["key"]}}, "need the names of the columns"),
     ],
@@ -338,16 +351,50 @@ def test_contradictions_are_refused(p, select, config, message):
     assert message in p.output
 
 
+def test_a_column_wins_over_an_alias_of_the_same_name(p):
+    """As in SQL, where header_columns says which columns there are. An alias that is no column
+    is the alias."""
+    p.file("m/a.csv", "name,code,n\nAlice,A1,5\n", mtime=JAN)
+    p.model(
+        "m",
+        "name AS code, code AS name, CAST(n AS INT) AS twice, twice * 2 AS four, 'x' AS n, n AS m",
+        file_format=CSV,
+        header_columns=["name", "code", "n"],
+    )
+    p.run()
+    p.q("create table @t as select 'Alice' as name, 'A1' as code, '5' as n")
+    plain = p.q(
+        "select name AS code, code AS name, CAST(n AS INT) AS twice, twice * 2 AS four, 'x' AS n, "
+        "n AS m from @t"
+    )
+    assert p.q("select * from @m") == plain == [("Alice", "A1", 5, 10, "x", "5")]
+
+
+@pytest.mark.parametrize(
+    "select",
+    [
+        "name AS code, code AS name",
+        "s.name AS code, upper(code) AS other",
+        "CAST(s.name AS INT) AS n, n + 1 AS other",
+    ],
+)
+def test_an_alias_that_could_be_a_column_is_refused(p, select):
+    """Without header_columns nobody knows whether the files have a column of that name."""
+    p.file("m/a.csv", "name,code\nAlice,A1\n", mtime=JAN)
+    p.model("m", select, file_format=CSV)
+    message = "is an alias in the SELECT and could also be a column of the file"
+    assert message in p.run(ok=False)
+
+
 def test_an_alias_like_its_own_column_is_no_contradiction(p):
     p.file("m/a.csv", "amount,user\n5,u\n", mtime=JAN)
     p.model(
         "m",
-        "s.amount AS amount, amount || 'x' AS b, CAST(s.amount AS INT) AS n, n + 1 AS c, "
-        "'me' AS \"user\", \"user\" || '!' AS d",
+        "s.amount AS amount, amount || 'x' AS b, CAST(s.amount AS INT) AS n",
         file_format=CSV,
     )
     p.run()
-    assert p.q("select amount, b, n, c, d from @m") == [("5", "5x", 5, 6, "me!")]
+    assert p.q("select amount, b, n from @m") == [("5", "5x", 5)]
 
 
 def test_names_with_empty_and_a_schema_change(p):

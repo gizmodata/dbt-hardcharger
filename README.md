@@ -386,7 +386,11 @@ new orders only when they are active.
 ```
 
 Use `merge_update_set_expressions` for per-column assignments. Use `merge_clauses` for ordered
-`when_matched` and `when_not_matched` actions, including deletes. `merge_on_using_columns`
+`when_matched` and `when_not_matched` actions, including deletes. Their `mode` says how the
+columns of an update or insert are matched: `by_name`, `by_position`, `explicit` (listed columns), or
+`star` (`UPDATE SET *`, `INSERT *`), which writes by position too. If a `star` action would put a
+column of the model into another column of the table because their order differs, the run stops
+with an error; use `by_name`. `merge_on_using_columns`
 selects join keys, and `merge_returning_columns` adds SQL `RETURNING` on native DuckDB tables.
 Append models accept `incremental_predicates` to filter rows from the incoming batch.
 
