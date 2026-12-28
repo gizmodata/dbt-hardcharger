@@ -150,6 +150,9 @@ FILES = {
     "reports/b.csv": "2,Ben,0150,Oslo\n",
     "deliveries/a.tsv": 'id\t"order to delivery\n working days"\t\n1\t4\t\n',
     "deliveries/b.tsv": '"order to\r\n\r\ndelivery\r\nworking days"\tid\t\r\n5\t2\t\r\n',
+    "invoices/a.csv": "id,total,total date,tax,tax date,total,total date\n"
+    "1,5.00,d1,1.00,d2,5.00,d1\n2,5.00,d1,1.00,d2,6.00,d1\n",
+    "invoices/b.csv": "id,total,total date,tax,tax date\n3,7.00,d1,1.00,d2\n",
     "merged/a.csv": "id,name,zip,city\n1,Ann,00100,Rome\n2,Ben,North,0150,Oslo\n3,x\n",
 }
 
@@ -207,6 +210,7 @@ def test_the_examples_in_the_documentation(example_project):
         "customers",
         "customers_listed",
         "reports",
+        "invoices",
         "merged",
     ]
     p.run()
@@ -221,6 +225,7 @@ def test_the_examples_in_the_documentation(example_project):
         (2, "0150", "Oslo"),
     ]
     assert p.q("select id, city from @reports order by 1") == [(1, "Rome"), (2, "Oslo")]
+    assert p.q("select id, total from @invoices order by 1") == [(1, 5), (3, 7)]
     assert p.q("select id, city from @merged order by 1") == [(1, "Rome"), (2, "Oslo")]
 
     queries = [body for kind, _, body in found if kind == "query"]
@@ -238,6 +243,10 @@ def test_the_examples_in_the_documentation(example_project):
         ("expected", 1),
     ]
     assert sorted((row[0].split(".")[1], row[4]) for row in rejected) == [
+        (
+            "invoices",
+            "row 2: the file has the column 'total' more than once, with different values",
+        ),
         ("merged", "row 3: the row has 2 fields, the header 4"),
         ("orders", "row 2: column order_id"),
     ]

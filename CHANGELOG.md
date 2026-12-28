@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   with `skip_header` whether its files have a header. Names compare without case and with any run of
   blanks and line breaks as one blank, and a header whose names have line breaks is one record,
   however many lines it has.
+- `file_ingest` can load files that have a column more than once: name it in `header_repeats`. The
+  first copy is read, and a row whose copies differ is rejected.
 
 ### Changed
 

@@ -525,10 +525,10 @@
 {# How the model's columns are found in the files, checked. none: by position, which a file with a header
    gets only if the model asks for it. By name: {'entries': the names of c1, c2, ... (each a list: name, aliases),
    'listed': whether that is the whole header (header_columns) or only what the model reads,
-   'used': the numbers of the columns the model reads, 'ignore': names, 'rows': the layouts that rows may
-   have which are not as wide as their file's header ({'width', 'map'} each), 'search': how many lines from
-   the top may hold the header, 'headerless': the columns of files without one, 'by_position': what to do
-   with a header that can't be matched}. #}
+   'used': the numbers of the columns the model reads, 'ignore': names, 'repeats': the entries that a file may
+   have more than once, 'rows': the layouts that rows may have which are not as wide as their file's header
+   ({'width', 'map', 'copies'} each), 'search': how many lines from the top may hold the header, 'headerless':
+   the columns of files without one, 'by_position': what to do with a header that can't be matched}. #}
 {% macro _fi_header_config(f, parsed, listed) -%}
   {%- set width = parsed['width'] -%}{%- set used = parsed['used'] -%}
   {%- set named = [] -%}{%- for c in parsed['named'].values() -%}{%- do named.append('"' ~ c['spelled'][0] ~ '"') -%}{%- endfor -%}
@@ -547,7 +547,7 @@
     {%- if listed or named -%}{{ exceptions.raise_compiler_error("file_ingest: match_columns = 'position' contradicts " ~ ("header_columns" if listed else "the names in the SELECT, " ~ named | join(', ') ~ ": a column read by position is called c1, c2, ...")) }}{%- endif -%}
   {%- endif -%}
   {%- if not listed and not named -%}
-    {%- if config.get('header_ignore') or config.get('on_header_mismatch') or aliases or config.get('row_layouts') or config.get('header_search') or config.get('headerless_layout') -%}{{ exceptions.raise_compiler_error("file_ingest: header_aliases, header_ignore, row_layouts, header_search, headerless_layout and on_header_mismatch need the names of the columns: in the SELECT, or in header_columns") }}{%- endif -%}
+    {%- if config.get('header_ignore') or config.get('header_repeats') or config.get('on_header_mismatch') or aliases or config.get('row_layouts') or config.get('header_search') or config.get('headerless_layout') -%}{{ exceptions.raise_compiler_error("file_ingest: header_aliases, header_ignore, header_repeats, row_layouts, header_search, headerless_layout and on_header_mismatch need the names of the columns: in the SELECT, or in header_columns") }}{%- endif -%}
     {%- if has_header and used and match != 'position' -%}
       {{ exceptions.raise_compiler_error("file_ingest: the files have a header (skip_header is " ~ f['skip'] ~ "), but the model reads " ~ parsed['numbered'][:3] | join(', ') ~ (", ..." if parsed['numbered'] | length > 3 else "")
            ~ " by position. If the sender adds, drops or moves a column, the values end up in the wrong columns without an error. Either match the columns by name: write s.\"Header Name\" in place of s."
@@ -581,6 +581,13 @@
     {%- if _fi_name(n) in owner -%}{{ exceptions.raise_compiler_error("file_ingest: '" ~ n ~ "' is in header_ignore, but " ~ ("header_columns has it" if listed else "the model reads it")) }}{%- endif -%}
     {%- do ignore.append(_fi_name(n)) -%}
   {%- endfor -%}
+  {%- set repeats = [] -%}
+  {%- set given = config.get('header_repeats') or [] -%}
+  {%- if given is mapping -%}{{ exceptions.raise_compiler_error("file_ingest: header_repeats is a list of the names that a file may have more than once") }}{%- endif -%}
+  {%- for n in ([given] if given is string else given) -%}
+    {%- if _fi_name(n) not in owner -%}{{ exceptions.raise_compiler_error("file_ingest: header_repeats has '" ~ n ~ "', which " ~ ("header_columns does not list" if listed else "the model does not read by that name")) }}{%- endif -%}
+    {%- do repeats.append(owner[_fi_name(n)]) -%}
+  {%- endfor -%}
   {%- set wanted = [] -%}{%- for i in used -%}{%- if entries[i - 1] not in wanted -%}{%- do wanted.append(entries[i - 1]) -%}{%- endif -%}{%- endfor -%}
   {%- set search = config.get('header_search', default=0) -%}
   {%- if search is not integer or search is boolean or search < 0 or search > 100 -%}{{ exceptions.raise_compiler_error("file_ingest: header_search is the number of lines from the top that may hold the header, up to 100") }}{%- endif -%}
@@ -595,7 +602,7 @@
     {%- endfor -%}
     {%- do layouts.append(names) -%}
   {%- endfor -%}
-  {%- set h = {'entries': entries, 'listed': listed is not none, 'names': owner.keys() | list, 'used': used, 'wanted': wanted, 'ignore': ignore, 'rows': [], 'search': search, 'headerless': layouts.pop() if headerless else none, 'by_position': on_mismatch == 'position'} -%}
+  {%- set h = {'entries': entries, 'listed': listed is not none, 'names': owner.keys() | list, 'used': used, 'wanted': wanted, 'ignore': ignore, 'repeats': repeats, 'rows': [], 'search': search, 'headerless': layouts.pop() if headerless else none, 'by_position': on_mismatch == 'position'} -%}
   {%- if headerless -%}
     {%- set m = _fi_match_header(h['headerless'], h) -%}
     {%- if m['error'] -%}{{ exceptions.raise_compiler_error("file_ingest: headerless_layout: " ~ m['error']) }}{%- endif -%}
@@ -606,7 +613,7 @@
     {%- do widths.append(names | length) -%}
     {%- set m = _fi_match_header(names, h) -%}
     {%- if m['error'] -%}{{ exceptions.raise_compiler_error("file_ingest: row_layouts, the one with " ~ names | length ~ " columns: " ~ m['error']) }}{%- endif -%}
-    {%- do h['rows'].append({'width': names | length, 'map': m['map'][:width]}) -%}
+    {%- do h['rows'].append({'width': names | length, 'map': m['map'][:width], 'copies': m['copies']}) -%}
   {%- endfor -%}
   {{ return(h) }}
 {%- endmacro %}
@@ -621,11 +628,13 @@
      layout   a short description for the ledger; 'expected' if there is nothing to say
      extra    names of columns nobody asked for
      missing  names of columns the model reads and the file lacks
+     copies   for each column of header_repeats that the model reads and the file has more than once, its name
+              and the numbers of all its fields ({'name', 'at'}). The map has the first of them
      error    why the header can't be matched with certainty, else none
    Certain means, for the columns the model reads: each name occurs as often as expected or not at all,
-   and no missing column has an unknown one in its place, which would look like a rename. If the model
-   gives only the names it reads (listed is false), nobody knows what is next to a column. Then any
-   other column could be the missing one, and the others say nothing by themselves. #}
+   (header_repeats: or more), and no missing column has an unknown one in its place, which would look like a
+   rename. If the model gives only the names it reads (listed is false), nobody knows what is next to a
+   column. Then any other column could be the missing one, and the others say nothing by themselves. #}
 {% macro _fi_match_header(header, h) -%}
   {%- set entries = h['entries'] -%}
   {%- set found = {} -%}{%- set unknown = [] -%}
@@ -639,7 +648,7 @@
     {%- elif name not in h['ignore'] -%}{%- do unknown.append(position) -%}{%- endif -%}
   {%- endfor -%}
   {%- set ns = namespace(error="the header has a NUL byte; is the file UTF-16?" if '\x00' in header | join('') else none, before=0, reordered=false) -%}
-  {%- set at_all = [] -%}{%- set map = [] -%}{%- set missing = [] -%}{%- set renamed = [] -%}{%- set seen = {} -%}
+  {%- set at_all = [] -%}{%- set map = [] -%}{%- set missing = [] -%}{%- set copies = [] -%}{%- set repeated = [] -%}{%- set renamed = [] -%}{%- set seen = {} -%}
   {%- for names in entries -%}
     {%- set number = loop.index -%}
     {%- set read = number in h['used'] -%}
@@ -648,32 +657,41 @@
     {%- set nth = seen.get(key, 0) -%}
     {%- do seen.update({key: nth + 1}) -%}
     {%- set expected = entries | select('equalto', names) | list | length -%}
-    {%- if read and at and at | length != expected and not ns.error -%}
+    {%- set repeats = names in h['repeats'] -%}
+    {%- if read and at and at | length != expected and not repeats and not ns.error -%}
       {%- set ns.error = "header has '" ~ names | join("' or '") ~ "' " ~ at | length ~ " times instead of " ~ expected -%}
     {%- endif -%}
-    {%- set position = at[nth] if nth < at | length else 0 -%}
-    {%- do at_all.append(position) -%}
+    {#- Where the column is. One of header_repeats is in each of its places, however often it is listed. -#}
+    {%- set places = at if repeats else at[nth:nth + 1] -%}
+    {%- set position = places[0] if places else 0 -%}
+    {%- do at_all.append(places) -%}
     {%- do map.append(position if read else number) -%}
-    {%- if not position -%}{%- if read -%}{%- do missing.append(names[0]) -%}{%- endif -%}
+    {%- if not places -%}{%- if read -%}{%- do missing.append(names[0]) -%}{%- endif -%}
     {%- else -%}
       {%- if read and header[position - 1] != names[0] -%}{%- do renamed.append(names[0] ~ ' as ' ~ _fi_shown(header[position - 1])) -%}{%- endif -%}
-      {%- if position < ns.before -%}{%- set ns.reordered = true -%}{%- endif -%}
-      {%- set ns.before = position -%}
+      {%- if read and repeats and places | length > 1 and names[0] not in repeated -%}
+        {%- do copies.append({'name': names[0], 'at': places}) -%}{%- do repeated.append(names[0]) -%}
+      {%- endif -%}
+      {%- set later = places | select('gt', ns.before) | list -%}
+      {%- if later -%}{%- set ns.before = later[0] -%}
+      {%- elif not (repeats and nth) -%}{%- set ns.reordered = true -%}{%- set ns.before = position -%}{%- endif -%}
     {%- endif -%}
   {%- endfor -%}
-  {#- Is an unknown column where a missing one should be, between the same neighbours? -#}
+  {#- Is an unknown column where a missing one should be, between the same neighbours? That
+      is anywhere from the first copy of the left one to the last copy of the right one. If those are not in
+      order, nobody knows the place. -#}
   {%- for position in map -%}{%- if not position and not ns.error -%}
     {%- set i = loop.index0 -%}
-    {%- set left = at_all[:i] | reject('equalto', 0) | list -%}
-    {%- set right = at_all[i:] | reject('equalto', 0) | list -%}
-    {%- set lo = left[-1] if left else 0 -%}
-    {%- set hi = right[0] if right else header | length + 1 -%}
+    {%- set left = at_all[:i] | select | list -%}
+    {%- set right = at_all[i:] | select | list -%}
+    {%- set lo = left[-1][0] if left else 0 -%}
+    {%- set hi = right[0][-1] if right else header | length + 1 -%}
     {%- for u in unknown -%}
       {%- if not ns.error and not h['listed'] -%}
         {%- set others = [] -%}{%- for x in unknown -%}{%- do others.append("'" ~ _fi_shown(header[x - 1]) ~ "'") -%}{%- endfor -%}
         {%- set ns.error = "header lacks '" ~ entries[i][0] ~ "'. If it was renamed, add the new name to header_aliases; it could be " ~ others[:8] | join(', ') ~ (' or one of ' ~ (others | length - 8) ~ ' more' if others | length > 8 else '')
               ~ ". If these files never had it, list the header in header_columns, and it is read as NULL" -%}
-      {%- elif not ns.error and (lo > hi or lo < u < hi) -%}
+      {%- elif not ns.error and (lo >= hi or lo < u < hi) -%}
         {%- set ns.error = "header lacks '" ~ entries[i][0] ~ "' and has an unknown '" ~ _fi_shown(header[u - 1]) ~ "' in its place: if it was renamed, add the new name as an alias in header_columns, else add it to header_ignore" -%}
       {%- endif -%}
     {%- endfor -%}
@@ -684,9 +702,22 @@
   {%- if not h['listed'] -%}{%- set ns.reordered = false -%}{%- set extra = [] -%}{%- endif -%}
   {%- if extra -%}{%- do notes.append('extra: ' ~ extra | join(', ')) -%}{%- endif -%}
   {%- if renamed -%}{%- do notes.append('renamed: ' ~ renamed | join(', ')) -%}{%- endif -%}
+  {%- if repeated -%}{%- do notes.append('repeated: ' ~ repeated | join(', ')) -%}{%- endif -%}
   {%- if ns.reordered -%}{%- do notes.append('reordered') -%}{%- endif -%}
   {%- set changed = notes or not h['listed'] or header | length != entries | length -%}
-  {{ return({'map': map, 'extra': extra, 'tell': changed and (notes or h['listed']), 'missing': missing, 'error': ns.error, 'layout': header | length ~ ' columns' ~ ('; ' if notes else '') ~ notes | join('; ') if changed else 'expected'}) }}
+  {{ return({'map': map, 'copies': copies, 'extra': extra, 'tell': changed and (notes or h['listed']), 'missing': missing, 'error': ns.error, 'layout': header | length ~ ' columns' ~ ('; ' if notes else '') ~ notes | join('; ') if changed else 'expected'}) }}
+{%- endmacro %}
+
+{# header_repeats: why a row can't be read, as SQL: a column that the file has more than once has not the same
+   value everywhere. copies: of _fi_match_header; values: the SQL of each field, by its number. #}
+{% macro _fi_copies_differ(copies, values) -%}
+  {%- set whens = [] -%}
+  {%- for column in copies -%}
+    {%- set differ = [] -%}
+    {%- for i in column['at'][1:] -%}{%- do differ.append(values[column['at'][0]] ~ " is distinct from " ~ values[i]) -%}{%- endfor -%}
+    {%- do whens.append("when " ~ differ | join(' or ') ~ " then " ~ _fi_str("the file has the column '" ~ _fi_shown(column['name']) ~ "' more than once, with different values")) -%}
+  {%- endfor -%}
+  {{ return("case " ~ whens | join(' ') ~ " end" if whens else "null::varchar") }}
 {%- endmacro %}
 
 {# The fields of a header line, as raw text. #}
@@ -880,23 +911,24 @@
 {%- endmacro %}
 
 {# Decide for each file of a batch how its fields map to c1, c2, ...: fills layout, map_id and reject in the
-   plan. Returns the maps, {map_id: positions}; 0 is by position, which the expected header also
-   gets, so that it is read exactly as without header_columns. A header is described in the log once
-   per run (told). Text of a header that is not recognised is never shown: it may be data. #}
+   plan. Returns {'maps': {map_id: positions}, 'copies': {map_id: copies, see _fi_match_header}}; 0 is by position,
+   which the expected header also gets, so that it is read exactly as without header_columns. A header is
+   described in the log once per run (told). Text of a header that is not recognised is never shown: it may be data. #}
 {% macro _fi_read_headers(tmp, batch, f, h, grammar, width, told, slices) -%}
   {%- set lines = ["select url, header from " ~ tmp ~ "text"] -%}
   {%- for file in run_query("select url, " ~ _fi_open('url') ~ " from " ~ tmp ~ "plan where batch = " ~ batch ~ " and parser = 'large'").rows -%}
     {%- do lines.append("select " ~ _fi_str(file[0]) ~ " as url, (select line from read_csv(" ~ _fi_str(file[1]) ~ ", auto_detect = false, header = false, delim = chr(31), quote = '', escape = '', columns = {'line': 'VARCHAR'}, strict_mode = false, ignore_errors = true, parallel = false" ~ (", encoding = 'latin-1'" if f['latin1'] else '') ~ ") limit 1 offset " ~ (f['skip'] - 1) ~ ") as header") -%}
   {%- endfor -%}
   {%- if not run_query("select 1 from duckdb_tables() where temporary and table_name = '" ~ tmp ~ "text'").rows | length -%}{%- set lines = lines[1:] -%}{%- endif -%}
-  {%- if not lines -%}{{ return({0: range(1, width + 1) | list}) }}{%- endif -%}  {#- every file was refused already -#}
+  {%- if not lines -%}{{ return({'maps': {0: range(1, width + 1) | list}, 'copies': {}}) }}{%- endif -%}  {#- every file was refused already -#}
   {%- set known = [] -%}{%- for names in h['wanted'] -%}{%- for n in names -%}{%- do known.append(_fi_str(n)) -%}{%- endfor -%}{%- endfor -%}
   {%- set line = _fi_clean_header('header') -%}
   {#- Most files share one header line, so parse each different line once. -#}
   {%- do run_query("create or replace temp table " ~ tmp ~ "tops as select url, " ~ line ~ " as line from (" ~ lines | join(' union all ') ~ ")") -%}
   {%- do run_query("create or replace temp table " ~ tmp ~ "headers as select url, names, hits from " ~ tmp ~ "tops join (select line, names, len(list_intersect(names, [" ~ known | join(', ') ~ "])) as hits from (" ~ _fi_line_names(tmp ~ 'tops', f, grammar) ~ ")) using (line)") -%}
   {%- set maps = {0: range(1, width + 1) | list} -%}
-  {%- set ids = {maps[0] | join(','): 0} -%}
+  {%- set ids = {maps[0] ~ [] | string: 0} -%}
+  {%- set copies = {} -%}
   {#- Fewer than half of the names the model reads: not this feed's header, or no header at all. -#}
   {%- set strange = "url in (select url from " ~ tmp ~ "headers where hits * 2 < " ~ h['wanted'] | length ~ ")" -%}
   {%- set notes = _fi_find_headers(tmp, f, h, grammar, slices, strange, known) if h['search'] or h['headerless'] else {} -%}
@@ -911,8 +943,9 @@
       {%- do run_query("update " ~ tmp ~ "plan set layout = " ~ _fi_str('by position; ' ~ m['error']) ~ where) -%}
     {%- else -%}
       {%- set positions = m['map'][:width] -%}
-      {%- set id = ids.get(positions | join(','), ids | length) -%}
-      {%- do ids.update({positions | join(','): id}) -%}{%- do maps.update({id: positions}) -%}
+      {%- set how = positions ~ m['copies'] | string -%}
+      {%- set id = ids.get(how, ids | length) -%}
+      {%- do ids.update({how: id}) -%}{%- do maps.update({id: positions}) -%}{%- do copies.update({id: m['copies']}) -%}
       {%- do run_query("update " ~ tmp ~ "plan set map_id = " ~ id ~ ", width = " ~ fromjson(file[0]) | length ~ ", layout = " ~ _fi_str(m['layout']) ~ where) -%}
       {%- if m['tell'] and m['layout'] not in told -%}
         {%- do told.append(m['layout']) -%}
@@ -931,7 +964,7 @@
     {%- do run_query("update " ~ tmp ~ "plan set reject = 'row_layouts needs the text of the file, which is not read for compressed files and files over exact_parser_max_mb' where batch = " ~ batch ~ " and parser = 'large' and reject is null") -%}
   {%- endif -%}
   {%- do run_query("update " ~ tmp ~ "plan set parser = null where batch = " ~ batch ~ " and reject is not null; drop table " ~ tmp ~ "headers; drop table " ~ tmp ~ "tops; drop table if exists " ~ tmp ~ "found") -%}
-  {{ return(maps) }}
+  {{ return({'maps': maps, 'copies': copies}) }}
 {%- endmacro %}
 
 {# Which parser a CSV file needs, as an expression over body (NULL: not valid UTF-8). DuckDB's reader
@@ -1319,7 +1352,8 @@
   {%- if n_large and f['type'] == 'csv' -%}
     {%- if _fi_read_lines(tmp, batch, f, skip_errors) and f['skip'] -%}{%- do _fi_retext_large(tmp, batch, f, grammar, h is not none, max_exact_bytes, skip_errors) -%}{%- endif -%}
   {%- endif -%}
-  {%- set maps = _fi_read_headers(tmp, batch, f, h, grammar, width, told, slices) if h else {0: range(1, width + 1) | list} -%}
+  {%- set found = _fi_read_headers(tmp, batch, f, h, grammar, width, told, slices) if h else {'maps': {0: range(1, width + 1) | list}, 'copies': {}} -%}
+  {%- set maps = found['maps'] -%}
   {%- set parsers = {} -%}
   {%- for r in run_query("select parser, count(*) from " ~ tmp ~ "plan where batch = " ~ batch ~ " group by parser").rows -%}{%- do parsers.update({r[0]: r[1] | int}) -%}{%- endfor -%}
 
@@ -1385,14 +1419,18 @@
     {%- for r in run_query("select parser, count(*) from " ~ tmp ~ "plan where batch = " ~ batch ~ " and parser is not null and map_id = " ~ map_id ~ " group by parser").rows -%}{%- do group.update({r[0]: r[1] | int}) -%}{%- endfor -%}
     {%- set suffix = '' if map_id == 0 else '_' ~ map_id -%}
     {%- set group_files = "batch = " ~ batch ~ " and parser in (%s) and map_id = " ~ map_id -%}
-    {%- set columns = [] -%}{%- for i in range(1, fields | max + 1) -%}{%- do columns.append('c' ~ i) -%}{%- endfor -%}
+    {%- set copies = found['copies'].get(map_id, []) -%}
+    {%- set all_fields = fields + copies | sum(attribute='at', start=[]) -%}
+    {%- set columns = [] -%}{%- for i in range(1, all_fields | max + 1) -%}{%- do columns.append('c' ~ i) -%}{%- endfor -%}
     {%- set columns = columns or ['c1'] -%}
-    {%- set values = [] -%}
-    {%- for i in fields -%}
+    {%- set field = {0: 'null::varchar'} -%}
+    {%- for i in all_fields if i -%}
       {%- set v = 'r.c' ~ i -%}
       {%- if f['trim'] -%}{%- set v = "case when p.parser <> 'fast' then trim(" ~ v ~ ", ' ') else " ~ v ~ " end" -%}{%- endif -%}
-      {%- do values.append(((_fi_null_if(v, f) if f['trim'] or not quoted_nulls else v) if i else 'null::varchar') ~ ' as c' ~ loop.index) -%}
+      {%- do field.update({i: _fi_null_if(v, f) if f['trim'] or not quoted_nulls else v}) -%}
     {%- endfor -%}
+    {%- set values = [] -%}{%- for i in fields -%}{%- do values.append(field[i] ~ ' as c' ~ loop.index) -%}{%- endfor -%}
+    {%- set error = _fi_copies_differ(copies, field) -%}
 
     {%- if group.get('fast') or group.get('fast_trim') -%}
       {#- strict_mode = false so that extra columns are dropped; the files are known to be regular. -#}
@@ -1401,7 +1439,7 @@
       {%- set sql = "create or replace temp table " ~ tmp ~ table ~ " as select filename as url, " ~ columns | join(', ') ~ " from read_csv(" ~ opts ~ ", strict_mode = false, columns = {" ~ cols | join(', ') ~ "})" -%}
       {%- if _fi_read_files(tmp, group_files | replace('%s', "'fast', 'fast_trim'"), sql, skip_errors) -%}
         {%- do _fi_drop_top(tmp, table, f) -%}
-        {%- do sources.append("select " ~ meta | replace('%s', 'r.rid - b.first_rid + 1') ~ ", " ~ values | join(', ') ~ ", null::varchar as __fi_error" ~ numbered | replace('%s', table)) -%}
+        {%- do sources.append("select " ~ meta | replace('%s', 'r.rid - b.first_rid + 1') ~ ", " ~ values | join(', ') ~ ", " ~ error ~ " as __fi_error" ~ numbered | replace('%s', table)) -%}
       {%- endif -%}
     {%- endif -%}
 
@@ -1425,7 +1463,7 @@
           {%- if n_blanks -%}{%- set note = "; trim_space trimmed " ~ n_blanks ~ " row(s) in them, also where the blanks were inside quotes and should have stayed" -%}{%- endif -%}
         {%- endif -%}
         {{ log(model.name ~ ": WARNING: " ~ group['large'] ~ " file(s), compressed or over " ~ max_exact_bytes // 1000000 ~ " MB (exact_parser_max_mb), were read without checking the width of their rows (parser = 'large' in the ledger)" ~ note, info=True) }}
-        {%- do sources.append("select " ~ meta | replace('%s', 'r.rid - b.first_rid + 1') ~ ", " ~ values | join(', ') ~ ", null::varchar as __fi_error" ~ numbered | replace('%s', table)) -%}
+        {%- do sources.append("select " ~ meta | replace('%s', 'r.rid - b.first_rid + 1') ~ ", " ~ values | join(', ') ~ ", " ~ error ~ " as __fi_error" ~ numbered | replace('%s', table)) -%}
         {%- if skip_errors -%}
           {%- do rejects.append("select s.file_path as url, r.line, r.error_type from " ~ tmp ~ "rejects" ~ suffix ~ " as r join " ~ tmp ~ "scans" ~ suffix ~ " as s using (scan_id, file_id) where s.file_path in (select url from " ~ tmp ~ "plan where reject is null)") -%}
         {%- endif -%}
@@ -1466,10 +1504,19 @@
           {%- set raw = 'g[' ~ number ~ ']' if rows else 'f[' ~ i ~ ']' if i else none -%}
           {%- do exact_values.append((_fi_field_value(raw, f, keep_end="(open_end and (" ~ last | join(' or ') ~ "))" if last else none) if raw else 'null::varchar') ~ ' as c' ~ number) -%}
         {%- endfor -%}
+        {%- set differ = [] -%}
+        {%- set by_header = {'copies': found['copies'].get(map_id, []), 'where': "(width is null or len(f) = width)"} -%}
+        {%- for layout in [by_header] + rows if layout['copies'] -%}
+          {%- set field = {} -%}
+          {%- for i in layout['copies'] | sum(attribute='at', start=[]) -%}{%- do field.update({i: _fi_field_value('f[' ~ i ~ ']', f)}) -%}{%- endfor -%}
+          {%- set error = _fi_copies_differ(layout['copies'], field) -%}
+          {%- set where = layout.get('where') or "len(f) = " ~ layout['width'] ~ " and len(f) <> width" -%}
+          {%- do differ.append(", case when " ~ where ~ " then " ~ error ~ " end" if rows else ", " ~ error) -%}
+        {%- endfor -%}
         {%- set by_width = [] -%}{%- set widths = [] -%}
         {%- for row in rows -%}{%- do widths.append(row['width']) -%}{%- do by_width.append(" when len(f) = " ~ row['width'] ~ " then list_select(f, " ~ row['map'] ~ ")") -%}{%- endfor -%}
         {%- do run_query("create temp table " ~ tmp ~ table ~ " as select url, row_no, "
-              ~ ("coalesce(error, case when len(f) not in (width, " ~ widths | join(', ') ~ ") then 'the row has ' || len(f) || ' fields, the header ' || width end) as error" if rows else "error") ~ ", "
+              ~ ("coalesce(error, case when len(f) not in (width, " ~ widths | join(', ') ~ ") then 'the row has ' || len(f) || ' fields, the header ' || width end" ~ differ | join('') ~ ") as error" if rows else "coalesce(error" ~ differ | join('') ~ ") as error" if differ else "error") ~ ", "
               ~ ("case when error is null and len(f) <> width then len(f) end as other_width, " if h else '') ~ exact_values | join(', ') ~ " from (select *"
               ~ (", case when width is null or len(f) = width then " ~ ("f" if map_id == 0 else "list_select(f, " ~ fields ~ ")") ~ by_width | join('') ~ " end as g" if rows else '') ~ " from (select url, row_no, " ~ ("width, " if h else '')
               ~ "case when contains(r, chr(1114111)) then 'invalid UTF-8' when stray then 'a carriage return outside quotes, not followed by a line feed' when not regexp_full_match(r, " ~ _fi_str(grammar['record']) ~ ") then 'malformed quoted field' end as error, "

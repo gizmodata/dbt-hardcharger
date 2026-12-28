@@ -61,6 +61,7 @@ ETag, so `metadata_file_content_key` is computed from the listing and its values
 | `header_aliases` | none | Other names of columns that the `SELECT` reads by name: `{'zip': ['postal_code']}` |
 | `header_columns` | none | The whole header, in order, which gives `c1`, `c2`, … their names; see below |
 | `header_ignore` | none | Names of columns you know about and don't want |
+| `header_repeats` | none | Names of columns that a file may have more than once, if every copy has the same value; see below |
 | `row_layouts` | none | The layouts of rows that are not as wide as their file's header; see below |
 | `header_search` | 0 | Look for the header in this many lines from the top, if it is not where `skip_header` says; see below |
 | `headerless_layout` | none | The columns of files that have no header; see below |
@@ -153,7 +154,7 @@ column belongs next to which. That is why a **missing** column is treated with m
 | uses an alias | by name | says so |
 | lacks a name, and has other columns | **not**: one of them may be the missing one under a new name | warning that lists them |
 | lacks a name, and has no other columns | with NULL in that column | says so |
-| has a name twice | **not** | warning |
+| has a name twice | **not**, unless it is in `header_repeats`; see below | warning |
 | has a NUL byte in it (is the file UTF-16?), or a CR that does not end the line | **not** | warning |
 | has fewer than half of the names, or can't be parsed | **not**, unless `header_search` or `headerless_layout` fits: it is another kind of file or has no header | warning, without showing the line, which may be data |
 
@@ -195,7 +196,7 @@ columns, and to hear about new ones.
 | has the columns in another order | by name | |
 | uses an alias | by name | says so |
 | lacks a column and has an unknown one in the same place | **not**: it may have been renamed. Add the new name as an alias, or to `header_ignore` if it is another column | warning |
-| has a name more or less often than the list (two aliases of one column count as twice) | **not** | warning |
+| has a name more or less often than the list (two aliases of one column count as twice) | **not**, unless it is in `header_repeats`; see below | warning |
 | has fewer than half of the names the model reads, or can't be parsed | **not**, unless `header_search` or `headerless_layout` fits: it is another kind of file or has no header | warning, without showing the line, which may be data |
 
 - Only columns the model reads can cause a rejection. "The same place" means between the same neighbours; if those are in
@@ -259,6 +260,36 @@ SELECT CAST(s.id AS BIGINT) AS id, s.city AS city FROM {{ external_stage() }} AS
   other files are read as before. Compressed files and files over `exact_parser_max_mb` are not searched.
 - A column without a name in the header is an unknown column called `''`; to ignore it without a warning, add `''` to
   `header_ignore`.
+
+**Files that repeat a column.** If some files of a feed have a column once and others have it twice, name it in
+`header_repeats`:
+
+<!-- test: model invoices -->
+```sql
+{{ config(
+    materialized   = 'file_ingest',
+    location       = 's3://my-bucket/invoices/',
+    file_format    = {'type': 'csv', 'skip_header': 1, 'quote': '"'},
+    header_columns = ['id', 'total', 'total date', 'tax', 'tax date'],
+    header_repeats = ['total', 'total date'],
+    on_load_error  = 'skip_row'
+) }}
+SELECT CAST(s.id AS BIGINT) AS id
+     , CAST(s.total AS DECIMAL(12, 2)) AS total
+     , CAST(s.c3 AS VARCHAR) AS total_date
+  FROM {{ external_stage() }} AS s
+```
+
+- A file may have these columns once or any number of times, wherever they are. The model reads the first copy. If a
+  file has none, the rules for a missing column apply.
+- Every row is checked: all copies must have the same value after `trim_space` and `null_if`, before any cast. `5` and
+  `5.0` differ, and so do a value and NULL. If they differ, the row is rejected and `first_error` names the column, not
+  the values; with `on_load_error: abort` the run fails. A row too short to have all copies is rejected too, unless the
+  first one is NULL.
+- Only columns that the model reads are checked. All parsers can do it, also for compressed files.
+- An alias of the column counts as a copy. If `header_columns` has the name twice, both numbers read the first copy.
+- The ledger's `layout` says `repeated: total, total date`. Names that are not in `header_repeats` are treated as before.
+- For a missing column, "the same place" is looked for next to every copy of its neighbours.
 
 **Files that mix layouts row by row.** A file put together from several others can have rows of more than one layout below
 one header. List those layouts, each with the names in file order:
