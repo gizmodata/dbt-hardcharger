@@ -85,7 +85,7 @@ header have only positions, so `cN` needs no setting there, but the model has to
 that reads `cN` with neither `skip_header` nor `match_columns = 'position'` is refused.
 
 Names are compared without case, and any run of blanks, tabs and line breaks counts as one blank, or as nothing at the
-ends of a name. If two names of a file become equal that way, they are a repeated name. Write a name in double quotes if it isn't a plain SQL name. With
+ends of a name. Blanks are also the no-break space and the like. If two names of a file become equal that way, they are a repeated name. Write a name in double quotes if it isn't a plain SQL name. With
 the stage's alias (`s.status`) a name always means the column of the file. A name without it can also be an alias defined
 earlier in the same `SELECT`. As in SQL the column wins, if `header_columns` has that name. Without `header_columns`
 nobody knows whether the files have such a column, so the model is refused, unless the alias is that same column or
@@ -123,8 +123,8 @@ SELECT CAST(s.id AS BIGINT) AS id
 ```
 
 `metadata_file_row_number` counts records from the first one below the header, however many lines the header or a
-record has. A compressed file, or one over `exact_parser_max_mb`, with a header of several lines or an open quote above the data
-is made into text first, from the list of its lines, and read by the exact parser. Its line breaks inside values are
+record has. Blank lines are not counted. A compressed file, or one over `exact_parser_max_mb`, with a header of several lines or an
+open quote above the data, or with a backslash in it if `escape_unenclosed_field` is set, is made into text first, from the list of its lines, and read by the exact parser. Its line breaks inside values are
 then LF; a CRLF can become two. The log warns if there are any. It is rejected if its text is over
 `exact_parser_max_mb` (and 256 MB), if lines in its data are not valid UTF-8, or if some lines end in CR alone.
 
@@ -197,8 +197,15 @@ columns, and to hear about new ones.
 | uses an alias | by name | says so |
 | lacks a column and has an unknown one in the same place | **not**: it may have been renamed. Add the new name as an alias, or to `header_ignore` if it is another column | warning |
 | has a name more or less often than the list (two aliases of one column count as twice) | **not**, unless it is in `header_repeats`; see below | warning |
-| has fewer than half of the names the model reads, or can't be parsed | **not**, unless `header_search` or `headerless_layout` fits: it is another kind of file or has no header | warning, without showing the line, which may be data |
+| isn't recognised as this feed's (see below), or can't be parsed | **not**, unless `header_search` or `headerless_layout` fits: it is another kind of file or has no header | warning, without showing the line, which may be data |
 
+- **Is it this feed's header?** Yes, if it has at least half of the names the model reads. Or, seen from the file, if the
+  list explains it: at least five of its names are in `header_columns`, at most one in ten of them is unknown
+  (`header_ignore` counts as known), and the model reads at least one. So a file that has only a third of the columns the
+  model reads, but nothing that isn't in the list, loads with NULL in the others. A line of data has no such names. Five,
+  because names like `id`, `name` and `date` are in many feeds; one in ten, because a sender may have added a column, but
+  a file with many unknown ones is another feed that shares some names. Without `header_columns` nobody knows the feed's
+  other names, so half of the names the model reads are needed.
 - Only columns the model reads can cause a rejection. "The same place" means between the same neighbours; if those are in
   another order, anywhere in the file. A column that was renamed *and* moved looks like one missing and one unknown
   column: it becomes NULL, and the log names both.
@@ -210,6 +217,9 @@ For both ways by name:
 - **Rejected files** get a ledger row with `event = 'reject'` and the reason in `first_error`. They don't count as loaded:
   every run tries them again, so they load by themselves once the configuration fits. With `on_load_error: abort` the
   run fails instead.
+- **The log** describes the first five header layouts of a run in full, then says in one line how many more there were, in
+  how many files, and which extra columns they have. For rejected files it gives the five most frequent reasons of each
+  batch and the number of others. The ledger has the layout or the reason of every file.
 - **Header names in the log and the ledger** are shown without control characters.
 - **`on_header_mismatch: position`** (only with `header_columns`) reads the rejected cases by position, with a warning.
 - **Rows wider or narrower than their own header** are not rejected: fields are counted from
@@ -247,7 +257,8 @@ SELECT CAST(s.id AS BIGINT) AS id, s.city AS city FROM {{ external_stage() }} AS
 ```
 
 - **`header_search`** is the number of lines from the top that may hold the header. It is used only for files whose header is
-  not where `skip_header` says. The first line with at least half of the names the model reads is the header, and the lines above it are skipped. If one of
+  not where `skip_header` says. The first line that is recognised as this feed's header is it (at least half of the names the model
+  reads, or what `header_columns` explains, as above), and the lines above it are skipped. If one of
   those lines could be data (most of its cells are filled, with different texts or with a number), the file is rejected:
   it may be put together from a file without a header and one with it. The header may have several lines, but must end
   within the first 1000.
@@ -332,7 +343,7 @@ with 16 GB of memory or more: on a smaller one lower `batch_max_mb`. "Speed" say
 |---|---|---|
 | `batch_max_mb` | 512 | Size of a batch. A batch is parsed in memory and takes several times this |
 | `batch_max_files` | 20000 | Files in a batch |
-| `max_batches` | all | Stop after this many batches; the next run continues |
+| `max_batches` | all | Stop after this many batches; the next run continues. Files that were rejected before come last, so they don't keep new ones waiting |
 | `read_slices` | the server's `threads`, at least 16 | Files downloaded at once |
 | `fast_parser_min_kb` | 100 | Smaller CSV files stay with the exact parser |
 | `exact_parser_max_mb` | 1500 | Larger CSV files go to DuckDB's reader in strict mode (parser `large`, see below), with a warning in the log. For JSON the limit is never above 64 |
@@ -367,8 +378,10 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
 - **Two runs of one model at once:** at least one of them fails, with a conflict or because another run loaded meanwhile,
   and loads nothing from that batch. Both can fail. No file is lost or loaded twice, also if one of them is a
   `--full-refresh`; run it again.
-- **Files that can't be read:** a file that was listed but not found when it was read, one whose name has a backslash (S3
-  only; the server can't open it), a damaged compressed file or one the server can't unpack (`.bz2`), malformed JSON that the exact parser can't split, a compressed or very large
+- **Files that can't be read:** a file that was listed but not found when it was read, one whose name has a backslash, or
+  a question mark if it is compressed (object storage only; the server can't open or unpack it), a damaged compressed file or one
+  the server can't unpack (`.bz2`), a compressed file whose name doesn't end in `.gz` or `.zst` (small letters), an Excel
+  workbook, UTF-16, a record of more than 32 MB in a compressed, large or regular CSV file (128 MB in JSON), malformed JSON that the exact parser can't split, a compressed or very large
   file with mixed line ends, and any file whose records don't add up (see [How files are parsed](#how-files-are-parsed))
   get a `reject` row like a file with a wrong header, in models that read by position too. With `skip_row` the other
   files load. An error of the storage or the server still fails the run: it says nothing about the file.
@@ -376,6 +389,16 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
   listing. A file that changed is left out, the log says so, and the next run loads it. This costs one request per file, or a
   second listing in a batch of more than 1000 files. Only a file replaced by one of the same size within the same
   second goes unnoticed.
+- **Compressed files that are damaged:** what is checked is that the file is complete. For `.zst`, whose reader takes the
+  end of a cut-off file for the end of its data, `file_ingest` follows the blocks to the last one itself. This takes up to as long as
+  loading the file. For `.gz`, the length of the text is compared with the one at the end of the file. **Not** checked are the
+  checksums inside the files: the server doesn't do it and SQL can't. A bit that flipped in storage and changes a value,
+  but not the length, goes unnoticed; so does one in a `.zst` file that still unpacks. Object stores have checksums of their own against that.
+- **Errors with `on_load_error: abort`** are those of the server, and its message for a failed cast shows the value
+  (`Could not convert string 'x' to INT64`), as with any other model. `skip_row` never shows values.
+- **Killed runs:** if dbt is killed during a run with `abort` on a DuckDB table, its transaction stays open on the server
+  until the session ends, and until then new runs fail with a write-write conflict. Nothing is lost or loaded twice. Give
+  the server a session idle timeout; see [Speed](#speed).
 - **Interrupted backlog:** with `skip_row` each batch commits, so a new run continues. `abort` is one transaction.
 - **`dbt run --empty`** creates the tables without listing or reading files.
 
@@ -411,7 +434,8 @@ Snowflake's behaviour was not confirmed for these; the defaults are our reading 
 - `trim_space` trims only the ordinary space, not tabs or no-break spaces.
 - With `trim_space`, trailing blanks of the last field are trimmed when the line ends in LF alone.
 - A backslash in an unquoted field is plain text unless `escape_unenclosed_field` is set to a backslash.
-- Blank lines are skipped and not counted as rejected.
+- Blank lines are skipped and not counted as rejected. A line that has only blanks is a row: its first column is those
+  blanks, or NULL with `trim_space`.
 - `replace_invalid_characters` writes one U+FFFD for each broken sequence: a character that was cut off counts once,
   however many of its bytes are left.
 - For JSON, `null_if` is applied after the model's expressions, so an expression that returns an empty string gives NULL.
@@ -427,7 +451,7 @@ DuckDB's reader, the others to an exact parser written in SQL. The ledger's `par
 | `fast`, `fast_trim` | Regular CSV files: DuckDB's reader |
 | `exact` | Irregular CSV files, files that are not valid UTF-8, and files under `fast_parser_min_kb` |
 | `large` | CSV files over `exact_parser_max_mb` and compressed ones: DuckDB's reader in strict mode, with its rejected rows counted; see below. Each batch that has such files logs a warning |
-| `json_lines` | JSON whose first line is a document. If other lines are not, documents that span lines are put together: each must begin on a line starting with `{` or `[` and end on a line with only the closing one. Lines that still are not JSON are rejected one by one |
+| `json_lines` | JSON whose first line is a document. If other lines are not, documents that span lines are put together: each must begin on a line starting with `{` or `[` and end on a line with only the closing one. Lines that still are not JSON are rejected one by one, so two documents on one line are, and one that has a `}` alone on a line in its middle |
 | `json_document` | One document over several lines |
 | `json_stream` | Any other JSON, compressed JSON, and JSON files over 64 MB: DuckDB's reader, which gives up on a file with malformed JSON. With `skip_row` only that file is rejected |
 
@@ -443,7 +467,9 @@ error when a quote is opened and never closed. So the file is read a second time
 and to see whether the last one is whole. A file with irregular quotes is rejected as a whole; uncompressed and smaller
 than `exact_parser_max_mb`, the same file loads all its rows but the bad one. Differences from the other parsers:
 
-- Rows that are not as wide as their header go unnoticed.
+- Rows that are not as wide as their header go unnoticed, also a line of blanks only.
+- `replace_invalid_characters` has no effect: a row that is not valid UTF-8 is rejected (in JSON the file).
+- `encoding: 'iso-8859-1'` is strict: a file with bytes from 0x80 to 0x9F, which is really Windows-1252, is rejected.
 - A file that mixes LF, CRLF or bare CR line ends is rejected as a whole.
 - A quote after one blank opens a quoted value: ` "a"` is read as `a`, also without `trim_space`, where the exact parser
   keeps the blank and the quotes. With `trim_space`, a file with a quote after several blanks is rejected.

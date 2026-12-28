@@ -11,14 +11,16 @@ All notable changes to this project are documented here. The format follows
 - SQL models can use `materialized='file_ingest'` to load new CSV and JSON files from object
   storage into a DuckDB or DuckLake table, each file once. A ledger table records every file in the
   same transaction as its rows. Bad rows can be skipped and counted. Irregular CSV files are read by
-  an exact parser, and a file is loaded only if every record in it became a row or was rejected. See
+  an exact parser, and a file is loaded only if every record in it became a row or was rejected.
+  Compressed files that were cut short are rejected. See
   [docs/file-ingest.md](https://github.com/gizmodata/dbt-hardcharger/blob/main/docs/file-ingest.md).
 - `file_ingest` matches the columns of files with a header by name: read `s."Order ID"`, or list
   the header in `header_columns` and read `s.c1`. Reading such files by position must be asked for
   with `match_columns='position'`; a model that says neither is refused. So is one that doesn't say
   with `skip_header` whether its files have a header. Names compare without case and with any run of
   blanks and line breaks as one blank, and a header whose names have line breaks is one record,
-  however many lines it has.
+  however many lines it has. With `header_columns`, a file that has only few of the columns a model
+  reads still loads if the list explains nearly all of its own names.
 - `file_ingest` can load files that have a column more than once: name it in `header_repeats`. The
   first copy is read, and a row whose copies differ is rejected.
 

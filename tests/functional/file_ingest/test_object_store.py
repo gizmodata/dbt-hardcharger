@@ -288,6 +288,18 @@ def test_s3_a_backslash_in_a_name_costs_only_that_file(s3, s3_client, by_positio
     assert s3.q("select id from @m") == [("2",)] and len(s3.rejects()) == 1
 
 
+@pytest.mark.parametrize("name", ["what?.csv.gz", "what?.csv.zst"])
+def test_s3_a_question_mark_in_the_name_of_a_compressed_file(s3, s3_client, name):
+    """DuckDB reads what follows the question mark as options, and takes the file for plain text."""
+    put(s3_client, s3, f"m/{name}", gzip.compress(b"id\n1\n"))
+    put(s3_client, s3, "m/good.csv.gz", gzip.compress(b"id\n2\n"))
+    s3.model("m", "s.id AS id", file_format=CSV)
+    s3.run()
+    assert s3.q("select id from @m") == [("2",)]
+    ((rejected, reason),) = s3.rejects()
+    assert rejected == name and "question mark" in reason
+
+
 @pytest.mark.parametrize("name", ["a.csv", "a.csv.gz", "a.json.gz"])
 def test_s3_a_file_replaced_before_it_is_read_waits(s3, s3_client, name):
     def write(count: int) -> None:

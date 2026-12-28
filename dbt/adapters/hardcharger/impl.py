@@ -397,6 +397,14 @@ class HardchargerAdapter(adapter_cls):
     UNREADABLE_FILE = re.compile(
         pattern=r"Invalid Input Error: |No files found that match the pattern"
         r"|GZIP|ZSTD|Decompress|compression type is not supported"
+        # The messages of the zstd library, which come without its name.
+        r"|IO Error: (?:Unknown frame descriptor|Data corruption detected|Corrupted block detected"
+        r"|Restored data doesn't match checksum|Unsupported frame parameter|Unsupported parameter"
+        r"|Frame requires too much memory|Header of Literals|Src size is incorrect"
+        r"|Destination buffer is too small|Version not supported"
+        r"|Dictionary (?:is corrupted|mismatch)"
+        r"|tableLog requires too much memory|Unsupported max Symbol Value|Specified maxSymbolValue"
+        r"|Operation (?:not authorized|on NULL|made no progress)|Error \(generic\))"
     )
 
     @available

@@ -40,7 +40,7 @@ IRREGULAR = {
         [(1, "1", "2", "3"), (2, "4", "5", "6"), (3, "7", "8", "9")],
         "exact",
     ),
-    "blank_line": ("h\n1,2,3\n\n4,5,6\n", [(1, "1", "2", "3"), (3, "4", "5", "6")], "exact"),
+    "blank_line": ("h\n1,2,3\n\n4,5,6\n", [(1, "1", "2", "3"), (2, "4", "5", "6")], "exact"),
     "trailing_blank_lines": ("h\n1,2,3\n\n\n", [(1, "1", "2", "3")], "fast"),
     "empty_fields": ('h\n,,\n"",x,\n', [(1, None, None, None), (2, None, "x", None)], "fast"),
     "space_before_quote": ('h\n1, "2",3\n', [(1, "1", ' "2"', "3")], "exact"),

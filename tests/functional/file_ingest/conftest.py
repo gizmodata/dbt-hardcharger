@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from dbt.adapters.factory import reset_adapters
 from dbt.cli.main import dbtRunner
 
 from tests.conftest import DATABASE, Server
@@ -153,6 +154,9 @@ class Project:
     def close(self) -> None:
         self.q(f"drop schema if exists {self.catalog}.{self.schema} cascade")
         self.conn.close()
+        # dbtRunner leaves its adapter registered, and the next dbt project of this process would
+        # get it instead of one of its own.
+        reset_adapters()
 
 
 @pytest.fixture(scope="session")
