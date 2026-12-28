@@ -4,6 +4,7 @@ import csv
 import gzip
 import io
 import random
+import re
 
 import pytest
 
@@ -164,11 +165,10 @@ def test_a_header_that_is_not_certain_rejects_the_file(p, large):
     assert p.ledger("m", "layout")["twice.csv"] == (
         "by position; header has 'name' 2 times instead of 1",
     )
-    # DuckDB's strict reader, unchecked as it is, loses the row after a malformed header.
     assert {r[0] for r in p.q("select distinct parse_filename(file_name) from @m")} == {
         "good.csv",
         *[f"{k}.csv" for k in REJECTED],
-    } - ({"quote.csv"} if large else set())
+    }
     assert "WARNING" in p.output
 
 
@@ -621,3 +621,80 @@ def test_random_layouts_match_pythons_csv_reader(p, fmt):
         "exact",
         "fast",
     }
+
+
+# ------------------------------------------------- which SELECT lists are accepted
+
+
+REFUSED = [
+    "TRY_CAST(COLUMNS('c[0-9]+') AS VARCHAR) AS x",
+    "COLUMNS('c.')",
+    "upper(COLUMNS(['a', 'b']))",
+    "coalesce(*COLUMNS('c.')) AS x",
+    "*",
+    "s.*",
+    "* EXCLUDE (a)",
+    "unnest([s.a, s.b]) AS x",
+    "unnest({'x': s.a, 'y': s.b})",
+    "s AS x",
+    "count(*) AS x",
+    "max(s.a) AS x",
+    "row_number() OVER () AS x",
+    "lag(s.a) OVER (ORDER BY s.b) AS x",
+    "#1 AS x",
+    "[s.a, COLUMNS('c.')] AS x",
+    "CASE WHEN true THEN COLUMNS('c.') END AS x",
+]
+ACCEPTED = {
+    "CASE WHEN s.a = '1' THEN s.b ELSE s.c END AS x": "2",
+    "coalesce(nullif(s.a, '1'), s.b) AS x": "2",
+    "list_transform([s.a, s.b], lambda q: q || s.c)[2] AS x": "23",
+    "s.a::INTEGER + 1 AS x": 2,
+    "s.a || '-' || upper(trim(s.b)) AS x": "1-2",
+    "s.a BETWEEN '0' AND '5' AND s.b IN ('2', '4') AS x": True,
+    "s.b[1:1] AS x": "2",
+    "struct_pack(p := s.a).p AS x": "1",
+    "extract(year FROM strptime('2026-' || s.b, '%Y-%m')) AS x": 2026,
+    "s.a IS NOT NULL AS x": True,
+    "NULL::VARCHAR AS x": None,
+}
+
+
+@pytest.mark.parametrize("by_position", [True, False])
+def test_only_items_that_make_one_value_of_one_row_are_accepted(p, by_position):
+    p.file("m/a.csv", "a,b,c\n1,2,3\n")
+    names = {"a": "c1", "b": "c2", "c": "c3"}
+    config = {"file_format": CSV, **({"match_columns": "position"} if by_position else {})}
+
+    def item(sql: str) -> str:
+        return re.sub(r"\bs\.([abc])\b", lambda m: f"s.{names[m[1]]}", sql) if by_position else sql
+
+    for sql in REFUSED:
+        p.model("m", f"{item(sql)}, {item('s.c')} AS z", **config)
+        assert "file_ingest: " in p.run(ok=False), sql
+        assert p.q(
+            "select count(*) from information_schema.tables where table_name = 'm' "
+            f"and table_schema = '{p.schema}'"
+        ) == [(0,)], sql
+    for sql, value in ACCEPTED.items():
+        p.model("m", f"{item(sql)}, {item('s.c')} AS z", **config)
+        p.run("--full-refresh")
+        assert p.q("select x, z from @m") == [(value, "3")], sql
+
+
+@pytest.mark.parametrize(
+    "select",
+    [
+        "s.metadata_filename AS name, upper(name) AS x",
+        "'const' AS name, name AS x",
+        's.c1 AS "NAME", CASE WHEN true THEN name END AS x',
+        "s.c1 AS name, (SELECT name) AS x",
+    ],
+)
+def test_an_alias_is_checked_also_if_no_column_is_read_by_name(p, select):
+    p.file("m/a.csv", "id,name\n1,Alice\n")
+    p.model("m", select, file_format=CSV)
+    assert "is an alias in the SELECT and could also be a column" in p.run(ok=False)
+    if "SELECT" not in select:  # with match_columns = 'position' the file has no names
+        p.model("m", select, file_format=CSV, match_columns="position")
+        p.run()

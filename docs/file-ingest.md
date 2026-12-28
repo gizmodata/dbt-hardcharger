@@ -40,7 +40,9 @@ The server needs access to the bucket: a DuckDB secret, created on the server or
 The fields of a CSV file are text. They are called by their names in the file's header, or `c1`, `c2`, … by position; see
 [Which column is which](#which-column-is-which). A JSON document is `c1`; read it with `s.c1 ->> '$.path'`. The model must
 be a single `SELECT` of expressions over the stage: no join, `WHERE`, `GROUP BY` or `DISTINCT`, and no subquery with
-`on_load_error = 'skip_row'`. Do those in the next model.
+`on_load_error = 'skip_row'`. Each item must make one value from one row and name the columns it reads, so `*`,
+`COLUMNS(...)`, `unnest`, a whole row (`s`), `#1`, and aggregate and window functions are refused. Do those in the next
+model.
 
 Metadata columns: `metadata_filename` (key without the bucket), `metadata_file_row_number` (first data row = 1),
 `metadata_file_last_modified` (UTC), `metadata_file_content_key`, `metadata_start_scan_time`. DuckDB does not expose the
@@ -48,9 +50,9 @@ ETag, so `metadata_file_content_key` is computed from the listing and its values
 
 | Config | Default | Meaning |
 |---|---|---|
-| `location` | required | Folder. A missing final `/` is added |
+| `location` | required | Folder. A missing final `/` is added. It is a name, not a pattern: `[`, `*` and `?` are only characters |
 | `file_pattern` | all files | RE2 regex that must match the whole path below `location` |
-| `list_glob` | from the pattern | Glob below `location` that limits the listing, e.g. `'2026/**'` |
+| `list_glob` | from the pattern | Glob below `location` that limits the listing, e.g. `'2026/**'`. Here `[`, `*` and `?` are special; write `[[]`, `[*]` and `[?]` for the characters |
 | `file_format` | csv | `type`, `delimiter`, `skip_header`, `quote`, `null_if`, `trim_space`, `encoding`, `replace_invalid_characters`, `escape_unenclosed_field`. An unknown key is an error |
 | `on_load_error` | `abort` | `abort`: any bad row fails the model and nothing is loaded. `skip_row`: bad rows are counted and left out |
 | `on_schema_change_mode` | `append_new_columns` | or `sync_all_columns`; see below |
@@ -68,8 +70,8 @@ ETag, so `metadata_file_content_key` is computed from the listing and its values
 ### Which column is which
 
 If a sender adds a column in the middle of a file, every later column moves. A model that reads the fifth field then
-loads the wrong values without an error. So a file with a header (`skip_header` of 1 or more; the last skipped line is
-the header) is read by name, and by position only if the model says so. There are three ways to write a model:
+loads the wrong values without an error. So a file with a header (`skip_header` of 1 or more: the line in which the
+header is) is read by name, and by position only if the model says so. There are three ways to write a model:
 
 | | In the `SELECT` | Config |
 |---|---|---|
@@ -81,12 +83,49 @@ A model that has a header, reads `cN` and says neither is refused with an error 
 header have only positions, so `cN` needs no setting there, but the model has to say so: `skip_header: 0`. A CSV model
 that reads `cN` with neither `skip_header` nor `match_columns = 'position'` is refused.
 
-Names are compared without case and surrounding blanks. Write a name in double quotes if it isn't a plain SQL name. With
+Names are compared without case, and any run of blanks, tabs and line breaks counts as one blank, or as nothing at the
+ends of a name. If two names of a file become equal that way, they are a repeated name. Write a name in double quotes if it isn't a plain SQL name. With
 the stage's alias (`s.status`) a name always means the column of the file. A name without it can also be an alias defined
 earlier in the same `SELECT`. As in SQL the column wins, if `header_columns` has that name. Without `header_columns`
-nobody knows whether the files have such a column, so the model is refused, unless the alias is that same column:
-write `s.status`, or repeat the expression that the alias stands for. `c1`, `c2`, … and the metadata columns are
+nobody knows whether the files have such a column, so the model is refused, unless the alias is that same column or
+`match_columns = 'position'` is set: write `s.status`, or repeat the expression that the alias stands for. `c1`, `c2`, … and the metadata columns are
 reserved: to read a column that is really called `c7`, use `header_columns`.
+
+#### Where the data starts
+
+`skip_header` counts lines of the file, ended by LF or CRLF, blank ones included. What it means depends on how the
+columns are matched:
+
+- **By name**, it is the number of the line in which the header begins: 1 if there is nothing above it. The header is one
+  CSV record. If names in quotes have line breaks, it goes on over several lines, as many as it needs in each file, and the
+  data starts at the next record. For a header of one line this is the number of lines to skip.
+- **By position**, exactly that many lines are skipped. If they end inside a record (a name in quotes goes on in the next
+  line), or a record of several lines and others after it would be skipped, the file is rejected: that is what a header of
+  several lines looks like, and no fixed number is right for such files. Read them by name.
+
+The lines above that are only text. A quote that one of them opens and doesn't close does not reach into the data, and
+their width doesn't matter. One exception: if such a quote is closed further down so that the lines between look like one
+record, the file is rejected, unless the columns are matched by name and the header is a regular line. A CR
+that doesn't end its line rejects the file too, because then it is not certain which lines to skip.
+
+<!-- test: model deliveries -->
+```sql
+{{ config(
+    materialized   = 'file_ingest',
+    location       = 's3://my-bucket/deliveries/',
+    file_format    = {'type': 'csv', 'delimiter': '\t', 'skip_header': 1, 'quote': '"'},
+    on_load_error  = 'skip_row'
+) }}
+SELECT CAST(s.id AS BIGINT) AS id
+     , s."order to delivery working days" AS days_to_delivery
+  FROM {{ external_stage() }} AS s
+```
+
+`metadata_file_row_number` counts records from the first one below the header, however many lines the header or a
+record has. A compressed file, or one over `exact_parser_max_mb`, with a header of several lines or an open quote above the data
+is made into text first, from the list of its lines, and read by the exact parser. Its line breaks inside values are
+then LF; a CRLF can become two. The log warns if there are any. It is rejected if its text is over
+`exact_parser_max_mb` (and 256 MB), if lines in its data are not valid UTF-8, or if some lines end in CR alone.
 
 #### By name
 
@@ -207,7 +246,10 @@ SELECT CAST(s.id AS BIGINT) AS id, s.city AS city FROM {{ external_stage() }} AS
 ```
 
 - **`header_search`** is the number of lines from the top that may hold the header. It is used only for files whose header is
-  not where `skip_header` says. The first line with at least half of the names the model reads is the header, and the lines above it are skipped.
+  not where `skip_header` says. The first line with at least half of the names the model reads is the header, and the lines above it are skipped. If one of
+  those lines could be data (most of its cells are filled, with different texts or with a number), the file is rejected:
+  it may be put together from a file without a header and one with it. The header may have several lines, but must end
+  within the first 1000.
 - **`headerless_layout`** lists the columns of files that have no header. It is used for a file whose first record has exactly that many fields, none of which is the name
   of a column, and at least one of which is empty or starts with a digit. Then the first line is data and is loaded.
   Any other file is rejected as before. The first record alone can't prove the order of the columns, so set this only if you
@@ -284,19 +326,25 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
 - **Load everything again:** `dbt run --full-refresh --select my_model`. It replaces the table with what is in S3 *now*;
   rows from files since deleted are lost.
 - **Table copied from another database:** seed the ledger before the first run. The model refuses to run on a table that
-  has rows but no ledger, because every file would load twice.
-  `dbt run-operation file_ingest_seed --args '{models: [my_model]}'` (without `--args`: every `file_ingest` model).
+  has rows that no `load` or `seed` row of the ledger explains, because every file would load twice.
+  `dbt run-operation file_ingest_seed --args '{models: [my_model]}'` (without `--args`: every `file_ingest` model)
+  takes the names from the column that the model fills with `metadata_filename`. They must start with the
+  path of the `location`, without the bucket; if they don't, it stops and marks nothing. The log says how many of the files that are
+  there now it marked.
 - **Ledger size:** a run writes one `INSERT` per batch and nothing when there are no new files, so on DuckLake without
   inlining the ledger gains one small data file per load.
 - **Two runs of one model at once:** at least one of them fails, with a conflict or because another run loaded meanwhile,
-  and loads nothing from that batch. Both can fail. No file is lost or loaded twice; run it again.
+  and loads nothing from that batch. Both can fail. No file is lost or loaded twice, also if one of them is a
+  `--full-refresh`; run it again.
 - **Files that can't be read:** a file that was listed but not found when it was read, one whose name has a backslash (S3
-  only; the server can't open it) and one with quotes that lose rows (see `large` below) get a `reject` row like a file with
-  a wrong header, in models that read by position too. A file is recorded as loaded only if a parser read it.
-- **A file replaced during a run:** if its size or time differs from the listing when it is read, the run leaves it out,
-  says so in the log, and the next run loads it. One gap remains: a CSV file that goes to DuckDB's reader is read twice
-  within a batch, and a replacement in the seconds between is not noticed. Its new rows are then loaded under the old
-  version's ledger entry, and again by the next run. Write new files under new names to rule this out.
+  only; the server can't open it), a damaged compressed file or one the server can't unpack (`.bz2`), malformed JSON that the exact parser can't split, a compressed or very large
+  file with mixed line ends, and any file whose records don't add up (see [How files are parsed](#how-files-are-parsed))
+  get a `reject` row like a file with a wrong header, in models that read by position too. With `skip_row` the other
+  files load. An error of the storage or the server still fails the run: it says nothing about the file.
+- **A file replaced during a run:** after the last read of a batch, size and time of its files are compared with the
+  listing. A file that changed is left out, the log says so, and the next run loads it. This costs one request per file, or a
+  second listing in a batch of more than 1000 files. Only a file replaced by one of the same size within the same
+  second goes unnoticed.
 - **Interrupted backlog:** with `skip_row` each batch commits, so a new run continues. `abort` is one transaction.
 - **`dbt run --empty`** creates the tables without listing or reading files.
 
@@ -318,8 +366,9 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
   every stored value survives it; otherwise the run stops and changes nothing. `sync_all_columns` keeps a removed column
   that holds values unless `drop_removed_columns` is set.
 - Lines may end in LF, CRLF, or, on files from old systems, in CR alone. In a file without any LF every CR counts as a line
-  end, and one inside quotes becomes an LF (the `large` parser keeps it). If the lines up to the header end in CR and
-  others in LF, the file is rejected.
+  end, and one inside quotes becomes an LF (the `large` parser keeps it). In a file with LF, a CR alone outside quotes
+  may be a line end or a part of a value, so the records on both sides of it are rejected, or the whole file if the CR is
+  above the data.
 - A model contract is not enforced; the log warns if there is one.
 - Zero-byte files are ignored and not recorded.
 - For JSON, `null_if` acts on the text columns that the model returns, as in Snowflake.
@@ -349,15 +398,24 @@ DuckDB's reader, the others to an exact parser written in SQL. The ledger's `par
 | `large` | CSV files over `exact_parser_max_mb` and compressed ones: DuckDB's reader in strict mode, with its rejected rows counted; see below. Each batch that has such files logs a warning |
 | `json_lines` | JSON whose first line is a document. If other lines are not, documents that span lines are put together: each must begin on a line starting with `{` or `[` and end on a line with only the closing one. Lines that still are not JSON are rejected one by one |
 | `json_document` | One document over several lines |
-| `json_stream` | Any other JSON, and JSON files over 64 MB: DuckDB's reader, which fails the model on malformed JSON |
+| `json_stream` | Any other JSON, compressed JSON, and JSON files over 64 MB: DuckDB's reader, which gives up on a file with malformed JSON. With `skip_row` only that file is rejected |
+
+**Every record is accounted for.** Whatever read a file, one check follows: the number of records in it must be the number
+of rows loaded plus the number rejected. The records are counted from the text of the file, not by the reader that made
+the rows. If the two differ, or nobody could count, the whole file is rejected with the reason, or the run fails with
+`on_load_error: abort`. So an oddity of a parser that nobody has thought of leaves out a file instead of losing rows.
+DuckDB's reader never skips lines for `file_ingest`: its `skip` option can drop rows after a byte order mark or an open
+quote. It reads the lines above the data too, and they are taken out afterwards.
 
 **The `large` parser** reads a file that the server can't check first. DuckDB's reader drops the rest of a file without an
-error when a quote is opened and never closed. So the file is read a second time, as plain lines, and each line that is not
-blank must be part of a loaded or a rejected row. If lines are missing, or the last record is not whole, the whole
-file is rejected with the reason, or the run fails with `on_load_error: abort`. Uncompressed and smaller than
-`exact_parser_max_mb`, the same file loads all its rows but the bad one. Two differences from the other parsers remain:
-rows that are not as wide as their header go unnoticed, and a file that mixes LF, CRLF or bare CR line ends fails the
-model, also with `skip_row`. A model without a `quote` in its `file_format` has nothing to check; its files are read once.
+error when a quote is opened and never closed. So the file is read a second time, as plain lines, to count its records
+and to see whether the last one is whole. A file with irregular quotes is rejected as a whole; uncompressed and smaller
+than `exact_parser_max_mb`, the same file loads all its rows but the bad one. Differences from the other parsers:
+
+- Rows that are not as wide as their header go unnoticed.
+- A file that mixes LF, CRLF or bare CR line ends is rejected as a whole.
+- A quote after one blank opens a quoted value: ` "a"` is read as `a`, also without `trim_space`, where the exact parser
+  keeps the blank and the quotes. With `trim_space`, a file with a quote after several blanks is rejected.
 
 `fast` and `exact` read a regular file the same way; the tests compare them on thousands of random files.
 
@@ -397,8 +455,10 @@ On the 16.7 GiB server 2000 MB batches were slower than 1000 MB ones because the
 **Large files.** A CSV file is checked whole, so it has to fit in memory: about 3.5 times its size if it is regular, up to 9
 times if it needs the exact parser. If a very large file runs out of memory, the model fails and loads nothing of that
 batch; use a larger server, or lower `exact_parser_max_mb` and accept what the `large` parser does. The check made
-files of 150 to 450 MB about 10% slower; the exact parser takes about 2.5 times as long as DuckDB's reader. The `large`
-parser reads its files twice: 160 MB of text, half of it compressed, took 1.7 s instead of 1.2 s from a local disk.
+files of 150 to 450 MB about 10% slower; the exact parser takes about 2.5 times as long as DuckDB's reader. Counting the
+records of a checked file takes about 20% of the loading time from a local disk (154 MB in 1.0 s instead of 0.8 s), and
+less from S3, where the download takes most of it. The `large` parser reads its files twice, and so does the count for compressed or very large
+JSON: 154 MB of CSV, half of it compressed, took 1.8 s instead of 1.2 s from a local disk.
 
 **Killed clients.** A session whose client was killed keeps its temp tables until the server closes it. Give the server a
 session idle timeout (`HARDCHARGER_SESSION_IDLE_TIMEOUT`), or a few killed runs can fill its memory.

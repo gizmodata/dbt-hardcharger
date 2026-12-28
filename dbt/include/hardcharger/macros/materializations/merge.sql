@@ -157,17 +157,18 @@
     {%- endif %}
 {% endmacro %}
 
-{# UPDATE SET * and INSERT * write by position. Refuse them if that puts a column of the model into
-   another column of the table. #}
+{# UPDATE SET * and INSERT * write by position. Refuse them unless each column of the model has the name of the
+   table's column in that position: a value never goes into a column of another name. #}
 {% macro hardcharger_check_star_order(target, source) -%}
     {%- set names = adapter.get_columns_in_relation(relation=target) | map(attribute='name') | list -%}
     {%- set lowered = names | map('lower') | list -%}
     {%- for column in adapter.get_columns_in_relation(relation=source) -%}
         {%- set name = column.name | lower -%}
-        {%- if name in lowered and lowered.index(name) != loop.index0 -%}
-            {{ exceptions.raise_compiler_error(msg="merge_clauses: mode 'star' writes by position, but the model returns its columns in another order than " ~ target
-                ~ " has them: '" ~ column.name ~ "' is column " ~ loop.index ~ " of the model and column " ~ (lowered.index(name) + 1)
-                ~ " of the table. Use mode 'by_name' to match the columns by name, or give the model the order of the table: " ~ names | join(', ')) }}
+        {%- if loop.index0 >= names | length or lowered[loop.index0] != name -%}
+            {{ exceptions.raise_compiler_error(msg="merge_clauses: mode 'star' writes by position, but the columns of the model are not those of " ~ target
+                ~ ", in its order: '" ~ column.name ~ "' is column " ~ loop.index ~ " of the model and "
+                ~ ("column " ~ (lowered.index(name) + 1) ~ " of the table" if name in lowered else "not in the table" ~ (", whose column " ~ loop.index ~ " is '" ~ names[loop.index0] ~ "'" if loop.index0 < names | length else ""))
+                ~ ". Use mode 'by_name' to match the columns by name, or give the model the columns of the table: " ~ names | join(', ')) }}
         {%- endif -%}
     {%- endfor -%}
 {%- endmacro %}

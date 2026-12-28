@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -75,27 +78,53 @@ class Project:
             f"SELECT {select}\nFROM {{{{ external_stage() }}}} AS s\n"
         )
 
-    def change_macro(self, old: str, new: str, /) -> None:
-        """Run with a changed copy of the materialization: a project's own macros come first."""
+    def change_macro(self, *texts: str) -> None:
+        """Run with a changed copy of the materialization: a project's own macros come first.
+        texts: the old and the new one of each change."""
         text = MACRO.read_text()
-        assert text.count(old) == 1, old
-        (self.dir / "macros/file_ingest.sql").write_text(data=text.replace(old, new))
+        for old, new in zip(texts[::2], texts[1::2], strict=True):
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        (self.dir / "macros/file_ingest.sql").write_text(data=text)
 
     def restore_macro(self) -> None:
         (self.dir / "macros/file_ingest.sql").unlink()
 
-    def dbt(self, *args: str, ok: bool = True) -> str:
+    def dbt(
+        self, *args: str, ok: bool = True, at: str = "", action: Callable[[], object] | None = None
+    ) -> str:
+        """Run dbt. At the first message of model m with the text ``at``, action is called."""
         lines: list[str] = []
-        runner = dbtRunner(callbacks=[lambda event: lines.append(event.info.msg)])
+        waiting = [action] if action else []
+
+        def listen(event) -> None:
+            lines.append(event.info.msg)
+            if waiting and event.info.msg.startswith("m: ") and at in event.info.msg:
+                waiting.pop()()
+
+        runner = dbtRunner(callbacks=[listen])
         where = ["--project-dir", str(self.dir), "--profiles-dir", str(self.dir), "--quiet"]
         result = runner.invoke(args=[*args, *where])
         self.output = "\n".join(lines)
         assert result.exception is None, result.exception
         assert result.success is ok, self.output[-6000:]
+        assert not waiting, f"no message with {at!r}"
         return self.output
 
-    def run(self, *args: str, ok: bool = True) -> str:
-        return self.dbt("run", *args, ok=ok)
+    def run(self, *args: str, ok: bool = True, **between) -> str:
+        return self.dbt("run", *args, ok=ok, **between)
+
+    def run_apart(self, *args: str) -> None:
+        """dbt run in another process, for use while this one is in a run. It may fail."""
+        where = [f"--project-dir={self.dir}", f"--profiles-dir={self.dir}"]
+        where += [f"--target-path={self.dir}/target2", f"--log-path={self.dir}/logs2"]
+        code = "from dbt.cli.main import cli; cli()"
+        subprocess.run(
+            args=[sys.executable, "-c", code, "run", *args, *where],
+            check=False,
+            capture_output=True,
+            timeout=120,
+        )
 
     def q(self, sql: str, /) -> list:
         """Rows of a query, in which @ stands for the project's schema."""

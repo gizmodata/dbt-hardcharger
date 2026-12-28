@@ -244,3 +244,44 @@ class TestStar:
             assert TestColumnOrder.rows(project=project, name=name) == EXPECTED["merge"]
         for name in failed:
             assert TestColumnOrder.rows(project=project, name=name) == OLD
+
+
+RENAMED = (
+    "select i as id, 'A' as a, 'X' as {name}, 'C' as c, now()::timestamp as ts from range(2) t(i)"
+)
+
+
+class TestStarNames:
+    """Mode star with a column that the table has under another name, or has more or fewer of. With
+    on_schema_change=ignore nothing else would notice."""
+
+    catalog = TestColumnOrder.catalog
+    dbt_profile_target = TestColumnOrder.dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def project_root(tmpdir_factory, catalog):
+        return tmpdir_factory.mktemp("star-names-project")
+
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def models():
+        fewer = "select i as id, 'A' as a, 'X' as b from range(2) t(i)"
+        return {
+            "renamed.sql": star(second=RENAMED.format(name="other")),
+            "fewer.sql": star(second=fewer),
+            "more.sql": star(second=RENAMED.format(name="b").replace(" from", ", 1 as more from")),
+            "spelling.sql": star(second=RENAMED.format(name="B")),
+        }
+
+    def test_star_needs_the_names_of_the_table(self, project):
+        run_dbt(args=["run"])
+        results = run_dbt(args=["run", "--vars", "second: true"], expect_pass=False)
+        failed = {r.node.name: r.message for r in results if r.status != "success"}
+        assert "'other' is column 3 of the model and not in the table" in failed.pop("renamed")
+        assert "'more' is column 6 of the model and not in the table" in failed.pop("more")
+        # DuckDB's own refusal: INSERT * needs a value for every column.
+        assert "columns" in failed.pop("fewer")
+        assert not failed
+        for name in ("renamed", "more", "fewer"):
+            assert TestColumnOrder.rows(project=project, name=name) == OLD

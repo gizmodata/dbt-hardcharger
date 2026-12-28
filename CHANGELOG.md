@@ -10,13 +10,15 @@ All notable changes to this project are documented here. The format follows
 
 - SQL models can use `materialized='file_ingest'` to load new CSV and JSON files from object
   storage into a DuckDB or DuckLake table, each file once. A ledger table records every file in the
-  same transaction as its rows. Bad rows can be skipped and counted, and irregular CSV files are
-  read by an exact parser instead of losing rows silently. See
+  same transaction as its rows. Bad rows can be skipped and counted. Irregular CSV files are read by
+  an exact parser, and a file is loaded only if every record in it became a row or was rejected. See
   [docs/file-ingest.md](https://github.com/gizmodata/dbt-hardcharger/blob/main/docs/file-ingest.md).
 - `file_ingest` matches the columns of files with a header by name: read `s."Order ID"`, or list
   the header in `header_columns` and read `s.c1`. Reading such files by position must be asked for
   with `match_columns='position'`; a model that says neither is refused. So is one that doesn't say
-  with `skip_header` whether its files have a header.
+  with `skip_header` whether its files have a header. Names compare without case and with any run of
+  blanks and line breaks as one blank, and a header whose names have line breaks is one record,
+  however many lines it has.
 
 ### Changed
 
@@ -28,9 +30,9 @@ All notable changes to this project are documented here. The format follows
   project's own `{% materialization file_ingest, default %}` is no longer used, because dbt prefers
   the one for the adapter. To keep yours, declare it with `adapter='hardcharger'`. A project's own
   macro named `external_stage` still wins.
-- An incremental model whose `merge_clauses` use mode `star` stops with an error if its columns are
-  in another order than the table's. `star` writes by position, so the values went into the wrong
-  columns without a word. Use mode `by_name`. With the same order nothing changes.
+- An incremental model whose `merge_clauses` use mode `star` stops with an error if its columns don't
+  have the names of the table's, in the same order. `star` writes by position, so the values went
+  into the wrong columns without a word. Use mode `by_name`. With the same columns nothing changes.
 
 ## [2.3.1] - 2026-12-23
 

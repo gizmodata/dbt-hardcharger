@@ -327,9 +327,11 @@ def test_control_characters_of_a_header_are_not_shown(p):
     p.run()
     shown = p.ledger("m", "layout") | dict(p.rejects("m")) | dict(p.rejects("n"))
     log = "\n".join(line for line in p.output.split("\n") if line.startswith(("m: ", "n: ")))
-    assert log.count("e[2jvil") == 5
+    assert log.count("e[2jv il") == 5
     text = log + "".join(str(value) for value in shown.values())
-    assert shown["alias.csv"] and p.ledger("m", "layout")["extra.csv"][0].endswith("extra: e[2jvil")
+    assert shown["alias.csv"] and p.ledger("m", "layout")["extra.csv"][0].endswith(
+        "extra: e[2jv il"
+    )
     for character in "\x07\x85\u2028\u202e":
         assert character not in text
     assert "\x1b[2j" not in text

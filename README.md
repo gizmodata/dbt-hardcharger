@@ -388,9 +388,8 @@ new orders only when they are active.
 Use `merge_update_set_expressions` for per-column assignments. Use `merge_clauses` for ordered
 `when_matched` and `when_not_matched` actions, including deletes. Their `mode` says how the
 columns of an update or insert are matched: `by_name`, `by_position`, `explicit` (listed columns), or
-`star` (`UPDATE SET *`, `INSERT *`), which writes by position too. If a `star` action would put a
-column of the model into another column of the table because their order differs, the run stops
-with an error; use `by_name`. `merge_on_using_columns`
+`star` (`UPDATE SET *`, `INSERT *`), which writes by position too. If the columns of the model don't have the
+names of the table's, in the same order, a `star` action stops the run with an error; use `by_name`. `merge_on_using_columns`
 selects join keys, and `merge_returning_columns` adds SQL `RETURNING` on native DuckDB tables.
 Append models accept `incremental_predicates` to filter rows from the incoming batch.
 
@@ -439,7 +438,7 @@ in a table function's SQL arguments.
 
 `materialized='file_ingest'` loads new files from object storage into a table: each file once, recorded in a
 ledger table in the same transaction as its rows, as Snowflake's `COPY INTO` does. Bad rows can be
-skipped and counted, and irregular CSV files don't lose rows silently.
+skipped and counted. A file is loaded only if every record in it became a row or was rejected.
 
 Create the ledger before the models run, in `dbt_project.yml`:
 
@@ -469,7 +468,8 @@ from {{ external_stage() }} as s
 Columns are matched by the names in each file's header, so a column that the sender adds or moves
 doesn't shift the others, and a file that lacks one is reported instead of loaded wrong. A model that
 reads `s.c1`, `s.c2`, ... must list the header (`header_columns`), or ask for positions with
-`match_columns='position'`. Files without a header are read by position.
+`match_columns='position'`. Files without a header are read by position. A header whose names have line
+breaks in quotes is one header, however many lines it takes.
 
 [docs/file-ingest.md](https://github.com/gizmodata/dbt-hardcharger/blob/main/docs/file-ingest.md)
 has all options, JSON, renamed columns, operating it, and the differences from `COPY INTO`.

@@ -148,6 +148,8 @@ FILES = {
     "customers/b.csv": "internal_note,Customer ID,Name,Post Code,City\nx,2,Ben,0150,Oslo\n",
     "reports/a.csv": "Monthly report\n\nid,name,zip,city\n1,Ann,00100,Rome\n",
     "reports/b.csv": "2,Ben,0150,Oslo\n",
+    "deliveries/a.tsv": 'id\t"order to delivery\n working days"\t\n1\t4\t\n',
+    "deliveries/b.tsv": '"order to\r\n\r\ndelivery\r\nworking days"\tid\t\r\n5\t2\t\r\n',
     "merged/a.csv": "id,name,zip,city\n1,Ann,00100,Rome\n2,Ben,North,0150,Oslo\n3,x\n",
 }
 
@@ -201,6 +203,7 @@ def test_the_examples_in_the_documentation(example_project):
     found = use_examples(project=p, document="docs/file-ingest.md")
     assert [name for kind, name, _ in found if kind == "model"] == [
         "orders",
+        "deliveries",
         "customers",
         "customers_listed",
         "reports",
@@ -211,6 +214,7 @@ def test_the_examples_in_the_documentation(example_project):
         (1, "open", 1),
         (2, "closed", 1),
     ]
+    assert p.q("select id, days_to_delivery from @deliveries order by 1") == [(1, "4"), (2, "5")]
     assert p.q("select customer_id, zip from @customers order by 1") == [(1, "00100"), (2, "0150")]
     assert p.q("select customer_id, zip, city from @customers_listed order by 1") == [
         (1, "00100", "Rome"),
@@ -261,3 +265,32 @@ def test_the_examples_in_the_documentation(example_project):
     finally:
         for name, value in zip(names, before[0]):
             p.q(f"SET GLOBAL {name} = {value}")
+
+
+@pytest.mark.parametrize("by_position", [True, False])
+def test_s3_a_backslash_in_a_name_costs_only_that_file(s3, s3_client, by_position):
+    put(s3_client, s3, "m/back\\slash.csv", "id\n1\n")
+    select = "s.c1 AS id" if by_position else "s.id AS id"
+    config = {"match_columns": "position"} if by_position else {}
+    s3.model("m", select, file_format=CSV, batch_max_files=1, **config)
+    s3.run()  # a batch, and a first run, with nothing to read
+    put(s3_client, s3, "m/good.csv", "id\n2\n")
+    s3.run()
+    assert s3.q("select id from @m") == [("2",)] and len(s3.rejects()) == 1
+
+
+@pytest.mark.parametrize("name", ["a.csv", "a.csv.gz", "a.json.gz"])
+def test_s3_a_file_replaced_before_it_is_read_waits(s3, s3_client, name):
+    def write(count: int) -> None:
+        line = '{"id":%s}\n' if "json" in name else "%s\n"
+        text = ("" if "json" in name else "id\n") + "".join(line % i for i in range(count))
+        data = text.encode()
+        put(s3_client, s3, f"m/{name}", gzip.compress(data) if "gz" in name else data)
+
+    write(count=1)
+    select, kind = ("s.c1 ->> '$.id' AS id", {"type": "json"}) if "json" in name else ("s.id", CSV)
+    s3.model("m", select, file_format=kind)
+    s3.run(at="new file(s)", action=lambda: write(count=20))
+    assert s3.q("select count(*) from @m") == [(0,)] and "changed" in s3.output
+    s3.run()
+    assert s3.q("select count(*) from @m") == [(20,)]

@@ -33,7 +33,7 @@ IRREGULAR = {
     "crlf_header_lf_rows": (
         "h\r\n1,2,3\n4,5,6\n",
         [(1, "1", "2", "3"), (2, "4", "5", "6")],
-        "fast",
+        "exact",
     ),
     "mixed_newlines": (
         'h\n1,2,3\r\n"4",5,6\n7,8,"9"\r\n',
@@ -43,7 +43,6 @@ IRREGULAR = {
     "blank_line": ("h\n1,2,3\n\n4,5,6\n", [(1, "1", "2", "3"), (3, "4", "5", "6")], "exact"),
     "trailing_blank_lines": ("h\n1,2,3\n\n\n", [(1, "1", "2", "3")], "fast"),
     "empty_fields": ('h\n,,\n"",x,\n', [(1, None, None, None), (2, None, "x", None)], "fast"),
-    "newline_header": ('"h\n1",x\n1,2,3\n', [(1, '1"', "x", None), (2, "1", "2", "3")], "exact"),
     "space_before_quote": ('h\n1, "2",3\n', [(1, "1", ' "2"', "3")], "exact"),
 }
 

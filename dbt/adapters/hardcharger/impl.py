@@ -1,6 +1,7 @@
 import importlib.util
 import itertools
 import os
+import re
 import tempfile
 import traceback
 from collections.abc import Iterable, Iterator
@@ -391,6 +392,27 @@ class HardchargerAdapter(adapter_cls):
             return True
         except Exception:
             return False
+
+    # What DuckDB says when the content of a file is the problem, not the storage or the server.
+    UNREADABLE_FILE = re.compile(
+        pattern=r"Invalid Input Error: |No files found that match the pattern"
+        r"|GZIP|ZSTD|Decompress|compression type is not supported"
+    )
+
+    @available
+    def run_file_read(self, sql: str) -> Optional[str]:
+        """Run a statement that reads files. None, or the error if a file can't be read.
+
+        Any other error, such as storage that doesn't answer, is raised: it says nothing about
+        the file. Only for use outside a transaction, which an error would end.
+        """
+        try:
+            self.connections.execute(sql=sql)
+        except DbtRuntimeError as error:
+            if self.UNREADABLE_FILE.search(string=str(error)):
+                return str(error)
+            raise
+        return None
 
     @available
     def store_relation(
