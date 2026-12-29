@@ -8,6 +8,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/gizmodata/dbt-hardcharger"><img src="https://img.shields.io/badge/GitHub-gizmodata%2Fdbt--hardcharger-blue.svg?logo=Github" alt="GitHub repository"></a>
   <a href="https://github.com/gizmodata/dbt-hardcharger/actions/workflows/ci.yml"><img src="https://github.com/gizmodata/dbt-hardcharger/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/pypi/v/dbt-hardcharger?logo=pypi" alt="PyPI version"></a>
   <a href="https://pypi.org/project/dbt-hardcharger/"><img src="https://img.shields.io/badge/Python-3.11–3.14-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11–3.14"></a>
