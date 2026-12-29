@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-29
+
 ### Added
 
 - SQL models can use `materialized='file_ingest'` to load new CSV and JSON files from object

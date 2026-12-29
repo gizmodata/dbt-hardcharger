@@ -40,7 +40,8 @@ The server needs access to the bucket: a DuckDB secret, created on the server or
 > **A file that is replaced after it was loaded is loaded again, and the rows of its old version stay in the table**, as
 > with Snowflake's `COPY INTO`. A file counts as new when its name, size or modification time differs. If your sender
 > replaces files, choose the rows downstream, or run the model with `--full-refresh`, which loads only what is in storage
-> now. The log of each run says how many files were loaded again, with one example.
+> now. The log of each run says how many files were loaded again, with one example. The exception is a table whose ledger
+> was seeded and whose model has no `metadata_file_last_modified` column: see [Operating it](#operating-it).
 
 For example, the newest row of each key:
 
@@ -392,7 +393,9 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
   `dbt run-operation file_ingest_seed --args '{models: [my_model]}'` (without `--args`: every `file_ingest` model)
   takes the names from the column that the model fills with `metadata_filename`. They must start with the
   path of the `location`, without the bucket; if they don't, it stops and marks nothing. The log says how many of the files that are
-  there now it marked.
+  there now it marked. Have a column with `metadata_file_last_modified` in the model and the table before you seed. Without
+  it the ledger doesn't know which version of a file the table holds, and a seeded file that is replaced later is **not** loaded
+  again.
 - **Ledger size:** a run writes one `INSERT` per batch and nothing when there are no new files, so on DuckLake without
   inlining the ledger gains one small data file per load.
 - **Two runs of one model at once:** at least one of them fails, with a conflict or because another run loaded meanwhile,
@@ -414,15 +417,16 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
   three times as long as loading the file, and memory: a file of 130 MB took 10 seconds instead of 5, and one of 1 GB took 36 instead
   of 9 and 10 GB of memory instead of 6.5. A `.zst` file made of several frames that was cut exactly between two of them is a
   complete file, so nothing shows that the rest is missing. For `.gz`, the length of the text is compared with the one at the end of the file. **Not** checked are the
-  checksums inside the files: the server doesn't do it and SQL can't. A bit that flipped in storage and changes a value,
-  but not the length, goes unnoticed; so does one in a `.zst` file that still unpacks. Object stores have checksums of their own against that.
+  checksums inside the files: the server doesn't do it and SQL can't. So a bit that flipped in storage goes unnoticed if
+  the text keeps its length (`.gz`) or the file still unpacks (`.zst`). It can change a value or, at a line end, make two
+  rows into one. Object stores have checksums of their own against that.
   - **Compressed files over 1 GB are read without this check**, because it needs the whole file as one value. The log warns
     each time. So a `.zst` file of that size that was cut short loads as far as it goes. Send such files in parts.
   - A sound `.gz` or `.zst` file can be rejected too: the server doesn't read every kind (`.gz` with a checksum of its header
     or with zero bytes after its end, `.zst` with a very large window), and in a `.gz` file a text with the bytes 1F 1E
     in a row looks too short. The reason then says that the file is damaged *or* that the server can't read it. Send it as
     a plain file, or compress it in another way.
-  - In rare cases the server reads a damaged `.json.gz` differently each time. Then the search for the file that can't be read
+  - In rare cases the server reads a damaged `.gz` differently each time. Then the search for the file that can't be read
     doesn't find it, and the model fails also with `skip_row`. Run it again, or remove the file.
 - **Errors with `on_load_error: abort`** are those of the server, and its message for a failed cast shows the value
   (`Could not convert string 'x' to INT64`), as with any other model. `skip_row` never shows values.
