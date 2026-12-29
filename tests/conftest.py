@@ -18,6 +18,7 @@ import dataclasses
 import datetime
 import ipaddress
 import os
+import pickle
 import secrets
 import signal
 import socket
@@ -32,6 +33,68 @@ from typing import Optional
 import pytest
 
 pytest_plugins = ["dbt.tests.fixtures.project"]
+
+
+def pytest_collection_modifyitems(config, items):
+    """TEST_PART=2/6 keeps the second of six parts of the suite; CI runs each part on its own
+    machine, and scripts/check_tests_ran.py then checks that together they ran every test.
+
+    The tests are dealt out like cards, so every part gets some of each file. Tests of one class
+    stay together, and so do those of a file that isn't in file_ingest: they may share a fixture.
+    """
+    if not (wanted := os.environ.get("TEST_PART")):
+        return
+    part, parts = (int(number) for number in wanted.split("/"))
+    assert 1 <= part <= parts, f"TEST_PART={wanted}"
+    groups: dict[str, int] = {}
+    kept, dropped = [], []
+    for item in items:
+        if item.cls:
+            group = f"{item.path}::{item.cls.__qualname__}"
+        elif item.path.parent.name == "file_ingest":
+            group = item.nodeid
+        else:
+            group = str(item.path)
+        number = groups.setdefault(group, len(groups))
+        (kept if number % parts == part - 1 else dropped).append(item)
+    items[:] = kept
+    config.hook.pytest_deselected(items=dropped)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def installed_macros_parsed_once():
+    """Parse each macro file of dbt and of this adapter once per test process.
+
+    Every test has a new project, so dbt would parse the same 1,000 macros again in every run,
+    which is half of a small run's time. The key has the file's text, and a project's own macros
+    are not kept, so a test that overrides a macro still sees dbt parse it.
+    """
+    from dbt.flags import get_flags
+    from dbt.parser.macros import MacroParser
+
+    parse = MacroParser.parse_unparsed_macros
+    parsed: dict[tuple, list] = {}
+
+    def parse_once(self, base_node):
+        if base_node.package_name not in ("dbt", "dbt_hardcharger"):
+            yield from parse(self, base_node)
+            return
+        key = (
+            base_node.package_name,
+            base_node.original_file_path,
+            base_node.raw_code,
+            getattr(get_flags(), "validate_macro_args", True),
+        )
+        if key not in parsed:
+            parsed[key] = [pickle.dumps(obj=macro) for macro in parse(self, base_node)]
+        # New objects for every run: dbt changes them (dependencies, documentation).
+        for macro in parsed[key]:
+            yield pickle.loads(macro)
+
+    MacroParser.parse_unparsed_macros = parse_once
+    yield
+    MacroParser.parse_unparsed_macros = parse
+
 
 SERVER_BINARY_ENV = "DBT_HARDCHARGER_TEST_SERVER_BINARY"
 USERNAME = "dbt"
