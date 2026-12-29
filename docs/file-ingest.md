@@ -40,8 +40,8 @@ The server needs access to the bucket: a DuckDB secret, created on the server or
 > **A file that is replaced after it was loaded is loaded again, and the rows of its old version stay in the table**, as
 > with Snowflake's `COPY INTO`. A file counts as new when its name, size or modification time differs. If your sender
 > replaces files, choose the rows downstream, or run the model with `--full-refresh`, which loads only what is in storage
-> now. The log of each run says how many files were loaded again, with one example. The exception is a table whose ledger
-> was seeded and whose model has no `metadata_file_last_modified` column: see [Operating it](#operating-it).
+> now. The log of each run says how many files were loaded again, with one example. A table whose ledger was
+> seeded should have a `metadata_file_last_modified` column for this: see [Operating it](#operating-it).
 
 For example, the newest row of each key:
 
@@ -280,7 +280,14 @@ SELECT CAST(s.id AS BIGINT) AS id, s.city AS city FROM {{ external_stage() }} AS
   them is the header. If no line has that many, it is the line with the most known names of those that `header_columns`
   explains, as above. The lines above the header are skipped. If one of
   those lines could be data (most of its cells are filled, with different texts or with a number), the file is rejected:
-  it may be put together from a file without a header and one with it. The header may have several lines, but must end
+  it may be put together from a file without a header and one with it. If they only look like rows of a small table (a few
+  cells, one of them a number), they are skipped with a warning. The file is also rejected if a line below the header, within
+  `header_search`, looks like a header too: it has as many known names, or half of those the model reads and little else. One of
+  the two may be a list of columns, and a guess could read the wrong ones. If it is the same header
+  once more, the file loads and that line is read as a row. A line with a number in it is taken for a
+  row, but one made of column names alone, as in a table that describes columns, is not: don't set `header_search` for such
+  files. To see that, every file is read a second time
+  if `header_search` is set, so set it only for feeds that need it. The header may have several lines, but must end
   within the first 1000.
 - **`headerless_layout`** lists the columns of files that have no header. It is used for a file whose first record has exactly that many fields, none of which is the name
   of a column, and at least one of which is empty or starts with a digit. Then the first line is data and is loaded.
@@ -394,8 +401,9 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
   takes the names from the column that the model fills with `metadata_filename`. They must start with the
   path of the `location`, without the bucket; if they don't, it stops and marks nothing. The log says how many of the files that are
   there now it marked. Have a column with `metadata_file_last_modified` in the model and the table before you seed. Without
-  it the ledger doesn't know which version of a file the table holds, and a seeded file that is replaced later is **not** loaded
-  again.
+  it nobody knows which version of a file the table holds: the files are marked in the version that is there when you seed, with a
+  warning. One that is replaced after that is loaded again; one that was replaced before, but after its rows were copied, is not. A
+  file that isn't in storage when you seed counts as loaded, whatever its version, if it comes back.
 - **Ledger size:** a run writes one `INSERT` per batch and nothing when there are no new files, so on DuckLake without
   inlining the ledger gains one small data file per load.
 - **Two runs of one model at once:** at least one of them fails, with a conflict or because another run loaded meanwhile,
@@ -422,6 +430,8 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
   rows into one. Object stores have checksums of their own against that.
   - **Compressed files over 1 GB are read without this check**, because it needs the whole file as one value. The log warns
     each time. So a `.zst` file of that size that was cut short loads as far as it goes. Send such files in parts.
+  - The length of a `.gz` file is not compared if it has a line of 10,000 bytes or more that isn't valid UTF-8. A file that was
+    cut short is still noticed.
   - A sound `.gz` or `.zst` file can be rejected too: the server doesn't read every kind (`.gz` with a checksum of its header
     or with zero bytes after its end, `.zst` with a very large window), and in a `.gz` file a text with the bytes 1F 1E
     in a row looks too short. The reason then says that the file is damaged *or* that the server can't read it. Send it as

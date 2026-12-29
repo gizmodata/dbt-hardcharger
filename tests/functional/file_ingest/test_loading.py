@@ -208,6 +208,26 @@ def test_seed_marks_existing_rows_as_loaded(p):
     assert p.q("select list(id order by id) from @m") == [([1, 2, 9],)]
 
 
+def test_a_seeded_file_loads_again_if_the_table_has_no_times(p):
+    p.file("m/a.csv", "h\n1\n", mtime=JAN)
+    p.file("m/same.csv", "h\n2\n", mtime=JAN)
+    p.file("m/new.csv", "h\n3\n", mtime=JAN)
+    p.model("m", "s.metadata_filename AS src_file, CAST(s.c1 AS BIGINT) AS id", **BY_POSITION)
+    p.q(f"create schema if not exists {p.catalog}.{p.schema}")
+    p.q("create table @m (src_file varchar, id bigint)")
+    for name, value in (("a", 1), ("same", 2), ("gone", 0)):
+        p.q(f"insert into @m values ('{p.location}/m/{name}.csv', {value})")
+    said = p.dbt("run-operation", "file_ingest_seed")
+    assert "3 files marked as loaded; 2 of the 3 files in the location" in said
+    assert "no column with metadata_file_last_modified" in said
+    p.run()
+    assert p.q("select list(id order by id) from @m") == [([0, 1, 2, 3],)]
+    p.file("m/a.csv", "h\n9\n", mtime=JAN + 999)
+    p.run()
+    p.run()
+    assert p.q("select list(id order by id) from @m") == [([0, 1, 2, 3, 9],)]
+
+
 def test_skip_row_drops_the_whole_row(p):
     p.file(
         "m/a.csv",

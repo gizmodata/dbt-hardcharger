@@ -6,10 +6,11 @@ name: ci
 #     driver's wheel for the other jobs;
 #   - lint: ruff (lint and format) and mypy;
 #   - test: dbt's adapter test suite and this adapter's own tests (sign-in, S3, DuckLake,
-#     file_ingest, the README's examples) against real hardcharger-server processes, Python 3.11 to 3.14;
-#   - lowest-dependencies: the same suite on exactly the lowest versions pyproject.toml allows.
-# A missing server, S3 gateway or secret FAILS a job; nothing is skipped, and a test file of which
-# no test ran fails it too (scripts/check_tests_ran.py).
+#     file_ingest, the README's examples) against real hardcharger-server processes, Python 3.11 to
+#     3.14, and once more on exactly the lowest versions pyproject.toml allows. Six machines share
+#     each of these five runs ("part").
+# A missing server, S3 gateway or secret FAILS a job; nothing is skipped, and "test" fails unless
+# the parts together ran every test once (scripts/check_tests_ran.py).
 #
 # hardcharger-server comes from the image ghcr.io/gizmodata/hardcharger:main, pulled with this
 # workflow's GITHUB_TOKEN (no personal token): the package grants this repository read access
@@ -117,51 +118,25 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: mypy
 
-  test:
+  # The suite in six parts, each on a machine of its own (TEST_PART, see tests/conftest.py).
+  part:
     needs: install
-    name: test (Python ${{ matrix.python }})
+    name: part ${{ matrix.part }} of 6 (${{ matrix.suite }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # Keep in sync with requires-python and the classifiers in pyproject.toml.
-        python: ["3.11", "3.12", "3.13", "3.14"]
+        # Keep in sync with requires-python and the classifiers in pyproject.toml, and with "test" below.
+        suite: ["3.11", "3.12", "3.13", "3.14", "lowest"]
+        part: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/hardcharger-server
         with:
           image: ${{ env.HARDCHARGER_IMAGE }}
           token: ${{ github.token }}
-      - name: S3 gateway (for the S3 test)
-        run: |
-          docker run -d --rm --name dbt-hardcharger-test-s3 -p 127.0.0.1:9000:9000 \
-            -e ROOT_ACCESS_KEY=dbt-hardcharger-test -e ROOT_SECRET_KEY=dbt-hardcharger-test-secret \
-            --tmpfs /data "$S3_GATEWAY_IMAGE" --port :9000 posix --sidecar /tmp /data
-      - uses: actions/download-artifact@v8
-        with:
-          name: adbc-driver-hardcharger-wheel
-          path: wheel
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Install
-        run: python -m pip install -q wheel/*.whl -e ".[test]"
-      - name: Tests (unit and functional; fail without a server, never skip)
-        run: python -m pytest -n 4 -rfEs --junitxml="$RUNNER_TEMP/tests.xml"
-      - name: Every test file ran
-        run: python scripts/check_tests_ran.py "$RUNNER_TEMP/tests.xml"
-
-  lowest-dependencies:
-    needs: install
-    name: test (lowest dependencies, Python 3.11)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/hardcharger-server
-        with:
-          image: ${{ env.HARDCHARGER_IMAGE }}
-          token: ${{ github.token }}
-      - name: S3 gateway (for the S3 test)
+      - name: S3 gateway (for the S3 tests)
         run: |
           docker run -d --rm --name dbt-hardcharger-test-s3 -p 127.0.0.1:9000:9000 \
             -e ROOT_ACCESS_KEY=dbt-hardcharger-test -e ROOT_SECRET_KEY=dbt-hardcharger-test-secret \
@@ -171,13 +146,62 @@ jobs:
           name: adbc-driver-hardcharger-wheel
           path: wheel
       - uses: astral-sh/setup-uv@v10.3.0
+      - name: Install
+        if: matrix.suite != 'lowest'
+        run: |
+          uv venv --python ${{ matrix.suite }} .venv
+          uv pip install --python .venv/bin/python wheel/*.whl -e ".[test]"
       - name: Install the lowest versions pyproject.toml allows
+        if: matrix.suite == 'lowest'
         run: |
           uv venv --python 3.11 .venv
           uv pip install --python .venv/bin/python --resolution lowest-direct wheel/*.whl -e ".[test]"
-      - name: They are the lowest versions
-        run: .venv/bin/python scripts/check_floors.py
-      - name: Tests
-        run: .venv/bin/python -m pytest -n 4 -rfEs --junitxml="$RUNNER_TEMP/tests.xml"
-      - name: Every test file ran
-        run: python3 scripts/check_tests_ran.py "$RUNNER_TEMP/tests.xml"
+          .venv/bin/python scripts/check_floors.py
+      - name: Tests (unit and functional; fail without a server, never skip)
+        env:
+          TEST_PART: ${{ matrix.part }}/6
+        run: |
+          mkdir reports
+          env -u TEST_PART .venv/bin/python -m pytest --collect-only -q > reports/collected.txt
+          .venv/bin/python -m pytest -n 4 -rfEs --durations=15 --junitxml=reports/${{ matrix.part }}.xml
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: reports-${{ matrix.suite }}-${{ matrix.part }}
+          path: reports/
+          retention-days: 7
+          overwrite: true  # a part that is run again replaces its report
+
+  # The checks that main's branch protection requires by name. A part that failed, or that never
+  # ran, leaves tests out of the reports and fails its suite here.
+  test:
+    needs: part
+    if: ${{ !cancelled() }}
+    name: test (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: "3.11", name: "Python 3.11" }
+          - { suite: "3.12", name: "Python 3.12" }
+          - { suite: "3.13", name: "Python 3.13" }
+          - { suite: "3.14", name: "Python 3.14" }
+          - { suite: "lowest", name: "lowest dependencies, Python 3.11" }
+    steps:
+      # A report can be from an earlier attempt of this run, so the parts themselves must have passed too.
+      - name: Every part of every suite passed
+        env:
+          PARTS: ${{ needs.part.result }}
+        run: |
+          [ "$PARTS" = success ] || { echo "::error::the parts ended with: $PARTS"; exit 1; }
+      - uses: actions/checkout@v7
+      - name: One report of each part
+        run: mkdir reports
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: reports-${{ matrix.suite }}-*
+          path: reports
+          merge-multiple: true
+      - name: Every test ran once and passed
+        run: python3 scripts/check_tests_ran.py reports/collected.txt reports/[1-6].xml

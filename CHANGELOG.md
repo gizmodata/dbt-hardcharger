@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-29
+
+### Fixed
+
+- `file_ingest` with `header_search` rejects a file in which two lines could be the header, such as
+  a list of columns above the real one. It took the first, so values could land in the wrong
+  columns.
+- `file_ingest_seed` on a table without a `metadata_file_last_modified` column marks the files in
+  the version that is in storage now, and warns. A file that was replaced later was never loaded.
+
+### Changed
+
+- `header_search` warns if the lines that it skips above the header look like rows of a small table.
+- With `header_search` set, every file is read a second time to look for another header, not only
+  those without a header where `skip_header` says.
+
 ## [2.4.0] - 2026-12-29
 
 ### Added

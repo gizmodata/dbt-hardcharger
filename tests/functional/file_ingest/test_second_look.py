@@ -75,6 +75,100 @@ def test_header_search_prefers_half_of_the_names_to_more_known_ones(p):
     ]
 
 
+READ = [FEED[i - 1] for i in (1, 4, 12, 13, 14, 15, 16)]
+
+
+@pytest.mark.parametrize("title", ["", "A report\n"])
+def test_header_search_rejects_a_file_with_two_possible_headers(p, title):
+    """The columns that somebody needs, listed above the real header, are in other places."""
+    first = 2 if title else 1
+    files = {
+        "listed": ",".join(READ) + "\n" + table(FEED),
+        "padded": ",".join(READ + [""] * 9) + "\n" + table(FEED),
+        "two tables": table(READ) + table(FEED),
+        "all names, other order": ",".join(FEED[::-1]) + "\n" + table(FEED),
+        "more names than the real one": ",".join(FEED) + "\n" + table(READ),
+        "few names, twice": ",".join(SOME) + "\n" + table(SOME[::-1]),
+    }
+    for name, text in files.items():
+        p.file(f"m/{name}.csv", title + text)
+    good = {"fewer": table(READ), "all": table(FEED), "more": table([*FEED, "new"])}
+    for name, text in good.items():
+        p.file(f"m/{name}.csv", title + text)
+    p.model("m", SELECT, file_format=CSV, header_columns=FEED, header_search=10)
+    p.run()
+    assert dict(p.rejects()) == {
+        f"{name}.csv": f"line {first} and line {first + (4 if name == 'two tables' else 1)} "
+        "could both be the header"
+        for name in files
+    }
+    assert p.q("select c1, c16, count(*) from @m group by all order by 1") == [
+        (f"id{i}", f"vin{i}", 3) for i in range(3)
+    ]
+
+
+@pytest.mark.parametrize("nl", ["\n", "\r\n"])
+@pytest.mark.parametrize("title", ["", "A report\n"])
+@pytest.mark.parametrize("listed", [True, False])
+def test_the_lines_of_one_header_are_not_two_headers(p, listed, title, nl):
+    """The text after the line break in the first name has as many known names as the whole."""
+    names = ["Row\nNo", *READ]
+    rows = "".join(f"{i}," + ",".join(f"{x}{i}" for x in READ) + "\n" for i in range(3))
+    text = title + '"Row\nNo",' + ",".join(READ) + "\n" + rows
+    p.file("m/a.csv", text.replace("\n", nl))
+    p.model(
+        "m",
+        ", ".join(f"s.{x} AS {x}" for x in READ),
+        file_format=CSV,
+        header_search=10,
+        **({"header_columns": [*names, "absent"]} if listed else {}),
+    )
+    p.run()
+    assert p.rejects() == []
+    assert p.q("select id, vin from @m order by 1") == [(f"id{i}", f"vin{i}") for i in range(3)]
+
+
+def test_a_value_that_is_a_column_name_is_not_a_header(p):
+    p.file("m/a.csv", "A report\nid,phone,note\n1,555,x\n2,Phone,Email\n")
+    p.model("m", "s.phone AS phone", file_format=CSV, header_search=10)
+    p.run()
+    assert p.rejects() == [] and p.q("select phone from @m order by 1") == [("555",), ("Phone",)]
+
+
+def test_rows_that_hold_column_names_are_not_headers(p):
+    contacts = "id,email,phone,city\n1,email,phone,city\n2,,phone,\n"
+    pasted = 'id,email,phone,city\n1,"see\nid,email,phone\nabove",5,x\n'
+    p.file("m/contacts.csv", contacts)
+    p.file("m/title.csv", "A report\n" + contacts)
+    p.file("m/pasted.csv", pasted)
+    p.model("m", "s.id AS id, s.email AS email", file_format=CSV, header_search=10)
+    p.run()
+    assert p.rejects() == []
+    assert p.q("select id, count(*) from @m group by 1 order by 1") == [("1", 3), ("2", 2)]
+
+
+def test_header_search_reads_only_the_files_of_its_batch(p):
+    """A run through many files would else read those of all earlier batches again."""
+    for i in range(3):
+        p.file(f"m/{i}.csv", table(FEED, rows=1, first=i), mtime=JAN + i)
+    p.model("m", SELECT, file_format=CSV, header_columns=FEED, header_search=10, batch_max_files=1)
+    empty = "{%- if not n -%}{{ return({}) }}{%- endif -%}"
+    p.change_macro(empty, "{{ log('looked at ' ~ n, info=True) }}" + empty)
+    p.run()
+    assert [x for x in p.output.splitlines() if x.startswith("looked at")] == ["looked at 1"] * 3
+    assert p.q("select c1 from @m order by 1") == [("id0",), ("id1",), ("id2",)]
+
+
+def test_header_search_warns_of_a_small_table_above_the_header(p):
+    p.file("m/table.csv", "id,email\n1,x\n2,y\n" + table(FEED))
+    p.file("m/title.csv", "A report,by me\nof 2026\n" + table(FEED))
+    p.model("m", SELECT, file_format=CSV, header_columns=FEED, header_search=10)
+    p.run()
+    warnings = [x for x in p.output.splitlines() if "rows of a small table" in x]
+    assert len(warnings) == 1 and "table.csv, have 2 line(s) above the header" in warnings[0]
+    assert p.q("select count(*) from @m") == [(6,)]
+
+
 def test_a_compressed_file_needs_half_of_the_names_with_header_search(p):
     """It isn't searched, so nobody would notice the real header further down."""
     p.file("m/a.csv.gz", gzip.compress((ABOVE["legend"] + table(FEED)).encode()))
@@ -105,6 +199,23 @@ def test_a_gz_file_with_rows_that_are_not_utf8_loses_only_those(p, nl, end):
         f"{name}.csv.gz": ("load", 5 - len(places), len(places))
         for name, places in {**bad, "long": [0]}.items()
     }
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
+@pytest.mark.parametrize("nl", ["\n", "\r\n"])
+def test_a_changed_length_is_noticed_beside_lines_that_are_not_utf8(p, nl, encoding):
+    rows = [f"{i},name {i}" for i in range(50)]
+    text = nl.join(["id,name", f"0,{'x' * 100}\xe9\xff", *rows[1:]]) + nl
+    data = gzip.compress(text.encode(encoding="latin-1"))
+    p.file("m/good.csv.gz", data)
+    for change in (-3, 5):  # as if the reader had lost some of the text, or made some up
+        length = (len(text) + change).to_bytes(length=4, byteorder="little")
+        p.file(f"m/bad{change}.csv.gz", data[:-4] + length)
+    p.model("m", "s.id AS id, s.name AS name", file_format={**CSV, "encoding": encoding})
+    p.run()
+    ledger = p.ledger("m", "event, rows_loaded")
+    assert ledger.pop("good.csv.gz") == ("load", 49 if encoding == "utf-8" else 50)
+    assert [row[0] for row in ledger.values()] == ["reject", "reject"]
 
 
 def test_large_compressed_files_are_read_without_the_check(p):
