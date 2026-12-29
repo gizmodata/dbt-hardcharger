@@ -282,8 +282,10 @@ SELECT CAST(s.id AS BIGINT) AS id, s.city AS city FROM {{ external_stage() }} AS
   those lines could be data (most of its cells are filled, with different texts or with a number), the file is rejected:
   it may be put together from a file without a header and one with it. If they only look like rows of a small table (a few
   cells, one of them a number), they are skipped with a warning. The file is also rejected if a line below the header, within
-  `header_search`, has as many known names: one of the two may be a list of columns, and a guess could read the wrong ones.
-  To see that, a file is read a second time if its header lacks a name of `header_columns`. The header may have several lines, but must end
+  `header_search`, looks like a header too: it has as many known names, or half of those the model reads and little else. One of
+  the two may be a list of columns, and a guess could read the wrong ones. If it is the same header
+  once more, the file loads and that line is read as a row. To see that, every file is read a second time
+  if `header_search` is set, so set it only for feeds that need it. The header may have several lines, but must end
   within the first 1000.
 - **`headerless_layout`** lists the columns of files that have no header. It is used for a file whose first record has exactly that many fields, none of which is the name
   of a column, and at least one of which is empty or starts with a digit. Then the first line is data and is loaded.
@@ -398,7 +400,8 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
   path of the `location`, without the bucket; if they don't, it stops and marks nothing. The log says how many of the files that are
   there now it marked. Have a column with `metadata_file_last_modified` in the model and the table before you seed. Without
   it nobody knows which version of a file the table holds: the files are marked in the version that is there when you seed, with a
-  warning. One that is replaced after that is loaded again; one that was replaced before, but after its rows were copied, is not.
+  warning. One that is replaced after that is loaded again; one that was replaced before, but after its rows were copied, is not. A
+  file that isn't in storage when you seed counts as loaded, whatever its version, if it comes back.
 - **Ledger size:** a run writes one `INSERT` per batch and nothing when there are no new files, so on DuckLake without
   inlining the ledger gains one small data file per load.
 - **Two runs of one model at once:** at least one of them fails, with a conflict or because another run loaded meanwhile,

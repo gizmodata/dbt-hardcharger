@@ -86,6 +86,8 @@ def test_header_search_rejects_a_file_with_two_possible_headers(p, title):
         "listed": ",".join(READ) + "\n" + table(FEED),
         "padded": ",".join(READ + [""] * 9) + "\n" + table(FEED),
         "two tables": table(READ) + table(FEED),
+        "all names, other order": ",".join(FEED[::-1]) + "\n" + table(FEED),
+        "more names than the real one": ",".join(FEED) + "\n" + table(READ),
         "few names, twice": ",".join(SOME) + "\n" + table(SOME[::-1]),
     }
     for name, text in files.items():
@@ -103,6 +105,34 @@ def test_header_search_rejects_a_file_with_two_possible_headers(p, title):
     assert p.q("select c1, c16, count(*) from @m group by all order by 1") == [
         (f"id{i}", f"vin{i}", 3) for i in range(3)
     ]
+
+
+@pytest.mark.parametrize("nl", ["\n", "\r\n"])
+@pytest.mark.parametrize("title", ["", "A report\n"])
+@pytest.mark.parametrize("listed", [True, False])
+def test_the_lines_of_one_header_are_not_two_headers(p, listed, title, nl):
+    """The text after the line break in the first name has as many known names as the whole."""
+    names = ["Row\nNo", *READ]
+    rows = "".join(f"{i}," + ",".join(f"{x}{i}" for x in READ) + "\n" for i in range(3))
+    text = title + '"Row\nNo",' + ",".join(READ) + "\n" + rows
+    p.file("m/a.csv", text.replace("\n", nl))
+    p.model(
+        "m",
+        ", ".join(f"s.{x} AS {x}" for x in READ),
+        file_format=CSV,
+        header_search=10,
+        **({"header_columns": [*names, "absent"]} if listed else {}),
+    )
+    p.run()
+    assert p.rejects() == []
+    assert p.q("select id, vin from @m order by 1") == [(f"id{i}", f"vin{i}") for i in range(3)]
+
+
+def test_a_value_that_is_a_column_name_is_not_a_header(p):
+    p.file("m/a.csv", "A report\nid,phone,note\n1,555,x\n2,Phone,Email\n")
+    p.model("m", "s.phone AS phone", file_format=CSV, header_search=10)
+    p.run()
+    assert p.rejects() == [] and p.q("select phone from @m order by 1") == [("555",), ("Phone",)]
 
 
 def test_header_search_warns_of_a_small_table_above_the_header(p):

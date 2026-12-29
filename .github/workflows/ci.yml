@@ -189,6 +189,12 @@ jobs:
           - { suite: "3.14", name: "Python 3.14" }
           - { suite: "lowest", name: "lowest dependencies, Python 3.11" }
     steps:
+      # A report can be from an earlier attempt of this run, so the parts themselves must have passed too.
+      - name: Every part of every suite passed
+        env:
+          PARTS: ${{ needs.part.result }}
+        run: |
+          [ "$PARTS" = success ] || { echo "::error::the parts ended with: $PARTS"; exit 1; }
       - uses: actions/checkout@v7
       - name: One report of each part
         run: mkdir reports

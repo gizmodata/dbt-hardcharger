@@ -913,9 +913,9 @@
   {#- Line 0 is the first record; another line that begins a record of several lines stands for all of it. -#}
   {%- set at = '\\x{FEFF}?' ~ grammar['record'] -%}
   {%- set rest = "array_to_string(string_split(regexp_extract(body, '^(?:[^\\n]*(?:\\n|$)){0,1000}'), chr(10))[line_no:], chr(10))" -%}
-  {%- do run_query("create or replace temp table " ~ tmp ~ "top as select url, line_no, " ~ _fi_clean_header('line') ~ " as line from (
-        select url, 0 as line_no, regexp_replace(regexp_extract(ltrim(body, chr(65279)), " ~ _fi_str('^(?:' ~ grammar['record'] ~ ')') ~ "), '\r?\n$', '') as line from " ~ tmp ~ "moved
-        union all select url, line_no, case when record <> '' then " ~ _fi_fold('record') ~ " else line end from (select url, line_no, line, case when " ~ ("contains(line, " ~ _fi_str(f['quote']) ~ ")" if f['quote'] else "false") ~ " then regexp_extract(" ~ rest ~ ", " ~ _fi_str('^(?:' ~ at ~ ')') ~ ") end as record
+  {%- do run_query("create or replace temp table " ~ tmp ~ "top as select url, line_no, lines, " ~ _fi_clean_header('line') ~ " as line from (
+        select url, 0 as line_no, 1 as lines, regexp_replace(regexp_extract(ltrim(body, chr(65279)), " ~ _fi_str('^(?:' ~ grammar['record'] ~ ')') ~ "), '\r?\n$', '') as line from " ~ tmp ~ "moved
+        union all select url, line_no, case when record <> '' then 1 + length(rtrim(record, chr(13) || chr(10))) - length(replace(rtrim(record, chr(13) || chr(10)), chr(10), '')) else 1 end, case when record <> '' then " ~ _fi_fold('record') ~ " else line end from (select url, line_no, line, case when " ~ ("contains(line, " ~ _fi_str(f['quote']) ~ ")" if f['quote'] else "false") ~ " then regexp_extract(" ~ rest ~ ", " ~ _fi_str('^(?:' ~ at ~ ')') ~ ") end as record
           from (select url, body, unnest(range(1, " ~ h['search'] + 1 ~ ")) as line_no, unnest(list_resize(string_split(regexp_extract(body, '^(?:[^\n]*(?:\n|$)){0," ~ h['search'] ~ "}'), chr(10)), " ~ h['search'] ~ ")) as line from " ~ tmp ~ "moved)))") -%}
   {%- set names = [] -%}{%- for x in (h['names'] + (h['headerless'] or [])) | unique if x -%}{%- do names.append(_fi_str(x)) -%}{%- endfor -%}
   {%- set headerless = "line_no = 0 and len(names) = " ~ h['headerless'] | length ~ " and not list_has_any(names, [" ~ names | join(', ') ~ "]) and len(list_filter(names, lambda x: regexp_matches(x, '^([-+]?[0-9]|$)'))) > 0" if h['headerless'] else 'false' -%}
@@ -931,13 +931,17 @@
   {%- do run_query("delete from " ~ tmp ~ "found where url in (select url from " ~ tmp ~ "found as f join " ~ tmp ~ "headers as h using (url) where h.ours and (" ~ own_half ~ " or not f.half and (f.header_line = 0 or f.known <= " ~ own_known ~ ")))") -%}
   {%- if h['search'] -%}
     {#- Is there a line below the header that could be it as well? Then one of them is a list of columns, or the file was
-        put together from two: a guess would read the wrong columns without a word. -#}
+        put together from two: a guess would read the wrong columns without a word. It has as many known names, or at
+        least half of those the model reads and little else. One known name alone can be a value. The other lines
+        of a header of several lines are part of it, and the same header once more has the same columns. -#}
     {%- do run_query("create or replace temp table " ~ tmp ~ "rivals as
           with chosen as (select url, header_line as line_no, known, half from " ~ tmp ~ "found where header_line > 0
             union all select url, " ~ f['skip'] ~ ", " ~ own_known ~ ", " ~ own_half ~ " from " ~ tmp ~ "headers where ours and url in (select url from " ~ tmp ~ "moved) and url not in (select url from " ~ tmp ~ "found))
           , parsed as (select url, line_no, names, len(list_intersect(names, [" ~ known | join(', ') ~ "])) as hits from " ~ tmp ~ "top join (" ~ _fi_line_names(tmp ~ 'top', f, grammar) ~ ") using (line))
-          , lines as (select url, line_no, " ~ own_known ~ " as known, " ~ own_half ~ " as half, " ~ _fi_is_ours(h) ~ " as ours from parsed)
-          select c.url, c.line_no as first_line, min(p.line_no) as other_line from chosen as c join lines as p using (url) where p.line_no > c.line_no and p.ours and p.known >= c.known and (p.half or not c.half) group by all") -%}
+          , lines as (select url, line_no, names, " ~ own_known ~ " as known, " ~ own_half ~ " as half, " ~ _fi_is_ours(h) ~ " as ours, len(list_filter(names, lambda x: x <> '')) as filled from parsed)
+          , ends as (select c.*, c.line_no + coalesce(t.lines, 1) - 1 as last_line, l.names from chosen as c left join " ~ tmp ~ "top as t on t.url = c.url and t.line_no = c.line_no left join lines as l on l.url = c.url and l.line_no = c.line_no)
+          select c.url, c.line_no as first_line, min(p.line_no) as other_line from ends as c join lines as p using (url) where p.line_no > c.last_line and p.ours and p.known > 1 and p.names is distinct from c.names
+            and (p.known >= c.known and (p.half or not c.half) or p.half and p.known * 2 > p.filled) group by all") -%}
     {%- do run_query("update " ~ tmp ~ "plan as p set reject = 'line ' || r.first_line || ' and line ' || r.other_line || ' could both be the header' from " ~ tmp ~ "rivals as r where r.url = p.url; delete from " ~ tmp ~ "headers where url in (select url from " ~ tmp ~ "rivals); delete from " ~ tmp ~ "found where url in (select url from " ~ tmp ~ "rivals); drop table " ~ tmp ~ "rivals") -%}
   {%- endif -%}
   {#- A title or a note is one text, maybe repeated in every cell, or fills few of the cells. A line above the
@@ -1005,9 +1009,8 @@
     {#- A line with only some of the names can stand above the real header, and these files can't be searched. -#}
     {%- do run_query("update " ~ tmp ~ "headers set ours = false where " ~ weak ~ " and url in (select url from " ~ tmp ~ "plan where parser = 'large')") -%}
   {%- endif -%}
-  {#- A header without some of the feed's names may be a list of columns above the real one. -#}
-  {%- set unsure = "url in (select url from " ~ tmp ~ "headers where not coalesce(" ~ _fi_has_half(h) ~ ", false)" ~ (" or " ~ _fi_known_names(h, 'names') ~ " < " ~ h['entries'] | map('join', '\n') | unique | list | length if h['listed'] else "") ~ ")" -%}
-  {%- set notes = _fi_find_headers(tmp, f, h, grammar, slices, unsure if h['search'] else strange, known) if h['search'] or h['headerless'] else {} -%}
+  {#- Even a header with every name may be a list of columns above the real one, so header_search looks at every file. -#}
+  {%- set notes = _fi_find_headers(tmp, f, h, grammar, slices, "true" if h['search'] else strange, known) if h['search'] or h['headerless'] else {} -%}
   {%- set why = "'unrecognised header: it has ' || h.hits || ' of ' || " ~ h['wanted'] | length ~ " || ' expected names'" -%}
   {%- do run_query("update " ~ tmp ~ "plan as p set " ~ ("layout = 'by position; ' || " if h['by_position'] else "reject = ") ~ why ~ " from " ~ tmp ~ "headers as h where h.url = p.url and p." ~ strange) -%}
   {%- for file in run_query("select to_json(names)::varchar as names, count(*) as n, arg_min(p.file_name, p.last_modified) from " ~ tmp ~ "headers join " ~ tmp ~ "plan as p using (url) where not (" ~ strange ~ ") group by names order by 2 desc, 1").rows -%}
