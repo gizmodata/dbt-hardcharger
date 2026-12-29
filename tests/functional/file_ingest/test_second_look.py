@@ -63,12 +63,12 @@ def test_header_search_takes_the_best_of_the_lines_that_only_the_list_explains(p
 
 
 def test_header_search_prefers_half_of_the_names_to_more_known_ones(p):
-    header = ["contract_no", "premium", "term", "miles", ""]
+    header = ["contract_no", "premium", "term", "miles"]
     p.file("m/a.csv", "A report\n" + table(header, rows=1) + ",".join(SOME) + "\n")
     p.model("m", SELECT, file_format=CSV, header_columns=FEED, header_search=10)
     p.run()
     ((layout,),) = p.ledger("m", "layout").values()
-    assert layout.endswith("header in line 2")
+    assert "header in line 2;" in layout
     assert p.q("select c12, c13 from @m order by 1") == [
         ("contract_no0", "premium0"),
         ("id", "email"),
