@@ -5,10 +5,11 @@ name: ci
 #   - install: the README's Installation commands, as written (after the clones), then the
 #     driver's wheel for the other jobs;
 #   - lint: ruff (lint and format) and mypy;
-#   - test: dbt's adapter test suite and this adapter's own tests (sign-in, S3, DuckLake, the
-#     README's examples) against real hardcharger-server processes, Python 3.11 to 3.14;
-#   - lowest-dependencies: the same suite on the lowest versions pyproject.toml allows.
-# A missing server, S3 gateway or secret FAILS a job; nothing is skipped.
+#   - test: dbt's adapter test suite and this adapter's own tests (sign-in, S3, DuckLake,
+#     file_ingest, the README's examples) against real hardcharger-server processes, Python 3.11 to 3.14;
+#   - lowest-dependencies: the same suite on exactly the lowest versions pyproject.toml allows.
+# A missing server, S3 gateway or secret FAILS a job; nothing is skipped, and a test file of which
+# no test ran fails it too (scripts/check_tests_ran.py).
 #
 # hardcharger-server comes from the image ghcr.io/gizmodata/hardcharger:main, pulled with this
 # workflow's GITHUB_TOKEN (no personal token): the package grants this repository read access
@@ -146,7 +147,9 @@ jobs:
       - name: Install
         run: python -m pip install -q wheel/*.whl -e ".[test]"
       - name: Tests (unit and functional; fail without a server, never skip)
-        run: python -m pytest -n 4 -rfEs
+        run: python -m pytest -n 4 -rfEs --junitxml="$RUNNER_TEMP/tests.xml"
+      - name: Every test file ran
+        run: python scripts/check_tests_ran.py "$RUNNER_TEMP/tests.xml"
 
   lowest-dependencies:
     needs: install
@@ -172,6 +175,9 @@ jobs:
         run: |
           uv venv --python 3.11 .venv
           uv pip install --python .venv/bin/python --resolution lowest-direct wheel/*.whl -e ".[test]"
-          uv pip list --python .venv/bin/python | grep -E '^(dbt-core|dbt-adapters|dbt-common|pyarrow|duckdb|pandas) '
+      - name: They are the lowest versions
+        run: .venv/bin/python scripts/check_floors.py
       - name: Tests
-        run: .venv/bin/python -m pytest -n 4 -rfEs
+        run: .venv/bin/python -m pytest -n 4 -rfEs --junitxml="$RUNNER_TEMP/tests.xml"
+      - name: Every test file ran
+        run: python3 scripts/check_tests_ran.py "$RUNNER_TEMP/tests.xml"

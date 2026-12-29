@@ -1,16 +1,16 @@
 [build-system]
-requires = ["setuptools>=84.0.0", "wheel"]
+requires = ["setuptools>=84.2.1", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "dbt-hardcharger"
-version = "2.3.1"
+version = "2.4.0"
 description = "The dbt adapter for Hardcharger™, GizmoData™'s DuckDB 2.0 server"
 readme = "README.md"
 authors = [{ name = "GizmoData", email = "support@gizmodata.com" }]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"  # pyarrow 26 and pandas 3 need 3.11
+requires-python = ">=3.11"  # pyarrow 27, pandas 3 and duckdb 2 need 3.11
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python",
@@ -23,37 +23,37 @@ classifiers = [
     "Topic :: Database",
 ]
 keywords = ["dbt", "hardcharger", "chargewire", "duckdb", "adbc", "gizmodata"]
-# Floors are the latest releases (2026-10-19; adbc-driver-hardcharger 2026-11-05); CI's
-# lowest-dependencies job installs exactly these. CI builds adbc-driver-hardcharger from the
+# Floors are the latest releases (2026-12-28), without exception; CI's lowest-dependencies job
+# installs exactly these, and scripts/check_floors.py proves it. CI builds adbc-driver-hardcharger from the
 # commit of its release at the floor (.github/hardcharger-adbc.ref, gizmodata/hardcharger-adbc
-# v2.3.0); the floor below is what the wheel depends on, and release.yml refuses to publish
+# v2.7.3); the floor below is what the wheel depends on, and release.yml refuses to publish
 # while PyPI has no such version.
 dependencies = [
     # dbt's own packages within their minor version, as dbt adapters do: a new dbt minor
     # release gets its own dbt-hardcharger release.
-    "dbt-core~=1.12.6",
+    "dbt-core~=1.12.8",
     "dbt-common~=1.39.0",
-    "dbt-adapters~=1.24.5",
-    "adbc-driver-hardcharger>=2.3.0",
-    "pyarrow>=26.0.0",
-    "duckdb>=1.5.6",
-    "pandas>=3.0.6",
+    "dbt-adapters~=1.25.0",
+    "adbc-driver-hardcharger>=2.7.3",
+    "pyarrow>=27.0.0",
+    "duckdb>=2.0.1",
+    "pandas>=3.1.2",
 ]
 
 [project.optional-dependencies]
 test = [
-    "dbt-tests-adapter>=1.20.0",
-    "pytest>=9.1.1",
-    "pytest-xdist>=3.8.0",
+    "dbt-tests-adapter>=1.21.0",
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "freezegun>=1.5.5",
-    "pytz>=2026.5",
-    "cryptography>=50.0.2",
+    "pytz>=2026.6",
+    "cryptography>=51.0.1",
     "pyjwt>=2.15.1",
-    "boto3>=1.43.114",
+    "boto3>=1.45.8",
 ]
 dev = [
-    "ruff>=0.17.1",
-    "mypy>=2.4.0",
+    "ruff>=0.17.8",
+    "mypy>=2.5.0",
     "build>=1.6.1",
 ]
 

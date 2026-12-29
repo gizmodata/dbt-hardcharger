@@ -1,6 +1,7 @@
 import importlib.util
 import itertools
 import os
+import re
 import tempfile
 import traceback
 from collections.abc import Iterable, Iterator
@@ -391,6 +392,35 @@ class HardchargerAdapter(adapter_cls):
             return True
         except Exception:
             return False
+
+    # What DuckDB says when the content of a file is the problem, not the storage or the server.
+    UNREADABLE_FILE = re.compile(
+        pattern=r"Invalid Input Error: |No files found that match the pattern"
+        r"|GZIP|Failed to decode gzip stream|ZSTD|Decompress|compression type is not supported"
+        # The messages of the zstd library, which come without its name.
+        r"|IO Error: (?:Unknown frame descriptor|Data corruption detected|Corrupted block detected"
+        r"|Restored data doesn't match checksum|Unsupported frame parameter|Unsupported parameter"
+        r"|Frame requires too much memory|Header of Literals|Src size is incorrect"
+        r"|Destination buffer is too small|Version not supported"
+        r"|Dictionary (?:is corrupted|mismatch)"
+        r"|tableLog requires too much memory|Unsupported max Symbol Value|Specified maxSymbolValue"
+        r"|Operation (?:not authorized|on NULL|made no progress)|Error \(generic\))"
+    )
+
+    @available
+    def run_file_read(self, sql: str) -> Optional[str]:
+        """Run a statement that reads files. None, or the error if a file can't be read.
+
+        Any other error, such as storage that doesn't answer, is raised: it says nothing about
+        the file. Only for use outside a transaction, which an error would end.
+        """
+        try:
+            self.connections.execute(sql=sql)
+        except DbtRuntimeError as error:
+            if self.UNREADABLE_FILE.search(string=str(error)):
+                return str(error)
+            raise
+        return None
 
     @available
     def store_relation(
