@@ -62,7 +62,9 @@ class TestCtrlC:
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )
         try:
-            assert wait_for(condition=lambda: sent() and running() == 1, seconds=60), "never started"
+            assert wait_for(condition=lambda: sent() and running() == 1, seconds=60), (
+                "never started"
+            )
             process.send_signal(signal.SIGINT)
             assert wait_for(condition=lambda: running() == 0, seconds=15), "still running"
             output, _ = process.communicate(timeout=30)
