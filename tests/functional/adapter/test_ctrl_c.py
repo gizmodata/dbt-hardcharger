@@ -31,9 +31,15 @@ class TestCtrlC:
     def models(self):
         return {"slow.sql": SLOW}
 
-    def test_ctrl_c_stops_the_statement(self, project):
+    def test_ctrl_c_stops_the_statement(self, project, tmp_path):
         def running():
             return project.run_sql(RUNNING, fetch="one")[0]
+
+        def sent():
+            # dbt logs a statement before it sends it. A running session alone can also be one
+            # of dbt's own short queries at the start, and then there is no model to cancel.
+            log = tmp_path / "dbt.log"
+            return log.exists() and "range(3000000000000)" in log.read_text(errors="replace")
 
         process = subprocess.Popen(
             args=[
@@ -45,6 +51,8 @@ class TestCtrlC:
                 str(project.project_root),
                 "--profiles-dir",
                 str(project.profiles_dir),
+                "--log-path",
+                str(tmp_path),
             ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -54,7 +62,7 @@ class TestCtrlC:
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )
         try:
-            assert wait_for(condition=lambda: running() == 1, seconds=60), "never started"
+            assert wait_for(condition=lambda: sent() and running() == 1, seconds=60), "never started"
             process.send_signal(signal.SIGINT)
             assert wait_for(condition=lambda: running() == 0, seconds=15), "still running"
             output, _ = process.communicate(timeout=30)
