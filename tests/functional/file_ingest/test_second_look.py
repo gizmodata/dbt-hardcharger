@@ -135,6 +135,30 @@ def test_a_value_that_is_a_column_name_is_not_a_header(p):
     assert p.rejects() == [] and p.q("select phone from @m order by 1") == [("555",), ("Phone",)]
 
 
+def test_rows_that_hold_column_names_are_not_headers(p):
+    contacts = "id,email,phone,city\n1,email,phone,city\n2,,phone,\n"
+    pasted = 'id,email,phone,city\n1,"see\nid,email,phone\nabove",5,x\n'
+    p.file("m/contacts.csv", contacts)
+    p.file("m/title.csv", "A report\n" + contacts)
+    p.file("m/pasted.csv", pasted)
+    p.model("m", "s.id AS id, s.email AS email", file_format=CSV, header_search=10)
+    p.run()
+    assert p.rejects() == []
+    assert p.q("select id, count(*) from @m group by 1 order by 1") == [("1", 3), ("2", 2)]
+
+
+def test_header_search_reads_only_the_files_of_its_batch(p):
+    """A run through many files would else read those of all earlier batches again."""
+    for i in range(3):
+        p.file(f"m/{i}.csv", table(FEED, rows=1, first=i), mtime=JAN + i)
+    p.model("m", SELECT, file_format=CSV, header_columns=FEED, header_search=10, batch_max_files=1)
+    empty = "{%- if not n -%}{{ return({}) }}{%- endif -%}"
+    p.change_macro(empty, "{{ log('looked at ' ~ n, info=True) }}" + empty)
+    p.run()
+    assert [x for x in p.output.splitlines() if x.startswith("looked at")] == ["looked at 1"] * 3
+    assert p.q("select c1 from @m order by 1") == [("id0",), ("id1",), ("id2",)]
+
+
 def test_header_search_warns_of_a_small_table_above_the_header(p):
     p.file("m/table.csv", "id,email\n1,x\n2,y\n" + table(FEED))
     p.file("m/title.csv", "A report,by me\nof 2026\n" + table(FEED))

@@ -284,7 +284,9 @@ SELECT CAST(s.id AS BIGINT) AS id, s.city AS city FROM {{ external_stage() }} AS
   cells, one of them a number), they are skipped with a warning. The file is also rejected if a line below the header, within
   `header_search`, looks like a header too: it has as many known names, or half of those the model reads and little else. One of
   the two may be a list of columns, and a guess could read the wrong ones. If it is the same header
-  once more, the file loads and that line is read as a row. To see that, every file is read a second time
+  once more, the file loads and that line is read as a row. A line with a number in it is taken for a
+  row, but one made of column names alone, as in a table that describes columns, is not: don't set `header_search` for such
+  files. To see that, every file is read a second time
   if `header_search` is set, so set it only for feeds that need it. The header may have several lines, but must end
   within the first 1000.
 - **`headerless_layout`** lists the columns of files that have no header. It is used for a file whose first record has exactly that many fields, none of which is the name
