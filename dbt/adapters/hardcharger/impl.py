@@ -396,7 +396,7 @@ class HardchargerAdapter(adapter_cls):
     # What DuckDB says when the content of a file is the problem, not the storage or the server.
     UNREADABLE_FILE = re.compile(
         pattern=r"Invalid Input Error: |No files found that match the pattern"
-        r"|GZIP|ZSTD|Decompress|compression type is not supported"
+        r"|GZIP|Failed to decode gzip stream|ZSTD|Decompress|compression type is not supported"
         # The messages of the zstd library, which come without its name.
         r"|IO Error: (?:Unknown frame descriptor|Data corruption detected|Corrupted block detected"
         r"|Restored data doesn't match checksum|Unsupported frame parameter|Unsupported parameter"

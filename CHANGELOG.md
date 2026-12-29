@@ -12,7 +12,8 @@ All notable changes to this project are documented here. The format follows
   storage into a DuckDB or DuckLake table, each file once. A ledger table records every file in the
   same transaction as its rows. Bad rows can be skipped and counted. Irregular CSV files are read by
   an exact parser, and a file is loaded only if every record in it became a row or was rejected.
-  Compressed files that were cut short are rejected. See
+  Compressed files up to 1 GB that were cut short are rejected. A file that is replaced after it was
+  loaded is loaded again, and the rows of its old version stay. See
   [docs/file-ingest.md](https://github.com/gizmodata/dbt-hardcharger/blob/main/docs/file-ingest.md).
 - `file_ingest` matches the columns of files with a header by name: read `s."Order ID"`, or list
   the header in `header_columns` and read `s.c1`. Reading such files by position must be asked for

@@ -37,6 +37,24 @@ SELECT s.metadata_filename AS file_name
 
 The server needs access to the bucket: a DuckDB secret, created on the server or in `on-run-start`.
 
+> **A file that is replaced after it was loaded is loaded again, and the rows of its old version stay in the table**, as
+> with Snowflake's `COPY INTO`. A file counts as new when its name, size or modification time differs. If your sender
+> replaces files, choose the rows downstream, or run the model with `--full-refresh`, which loads only what is in storage
+> now. The log of each run says how many files were loaded again, with one example.
+
+For example, the newest row of each key:
+
+<!-- test: model orders_current -->
+```sql
+SELECT *
+  FROM {{ ref('orders') }}
+QUALIFY row_number() OVER (PARTITION BY order_id
+                           ORDER BY file_last_modified DESC, file_name DESC, file_row_number DESC) = 1
+```
+
+If a new version of a file can also lack rows of the old one, keep the last version of each file instead:
+`QUALIFY file_last_modified = max(file_last_modified) OVER (PARTITION BY file_name)`.
+
 The fields of a CSV file are text. They are called by their names in the file's header, or `c1`, `c2`, … by position; see
 [Which column is which](#which-column-is-which). A JSON document is `c1`; read it with `s.c1 ->> '$.path'`. The model must
 be a single `SELECT` of expressions over the stage: no join, `WHERE`, `GROUP BY` or `DISTINCT`, and no subquery with
@@ -218,7 +236,7 @@ For both ways by name:
   every run tries them again, so they load by themselves once the configuration fits. With `on_load_error: abort` the
   run fails instead.
 - **The log** describes the first five header layouts of a run in full, then says in one line how many more there were, in
-  how many files, and which extra columns they have. For rejected files it gives the five most frequent reasons of each
+  how many files, which extra columns they have, and which columns that the model reads some of them lack. For rejected files it gives the five most frequent reasons of each
   batch and the number of others. The ledger has the layout or the reason of every file.
 - **Header names in the log and the ledger** are shown without control characters.
 - **`on_header_mismatch: position`** (only with `header_columns`) reads the rejected cases by position, with a warning.
@@ -257,8 +275,9 @@ SELECT CAST(s.id AS BIGINT) AS id, s.city AS city FROM {{ external_stage() }} AS
 ```
 
 - **`header_search`** is the number of lines from the top that may hold the header. It is used only for files whose header is
-  not where `skip_header` says. The first line that is recognised as this feed's header is it (at least half of the names the model
-  reads, or what `header_columns` explains, as above), and the lines above it are skipped. If one of
+  not where `skip_header` says, or has less than half of the names the model reads there. The first line with at least half of
+  them is the header. If no line has that many, it is the line with the most known names of those that `header_columns`
+  explains, as above. The lines above the header are skipped. If one of
   those lines could be data (most of its cells are filled, with different texts or with a number), the file is rejected:
   it may be put together from a file without a header and one with it. The header may have several lines, but must end
   within the first 1000.
@@ -268,7 +287,8 @@ SELECT CAST(s.id AS BIGINT) AS id, s.city AS city FROM {{ external_stage() }} AS
   know that these files have this layout.
 - The ledger's `layout` ends with `header in line 7` or `no header`, and the log says how many files there were.
 - Row numbers count from the first data row in both cases. These files are read a second time and go to the exact parser;
-  other files are read as before. Compressed files and files over `exact_parser_max_mb` are not searched.
+  other files are read as before. Compressed files and files over `exact_parser_max_mb` are not searched; with
+  `header_search` they need half of the names in the line that `skip_header` says.
 - A column without a name in the header is an unknown column called `''`; to ignore it without a warning, add `''` to
   `header_ignore`.
 
@@ -343,7 +363,7 @@ with 16 GB of memory or more: on a smaller one lower `batch_max_mb`. "Speed" say
 |---|---|---|
 | `batch_max_mb` | 512 | Size of a batch. A batch is parsed in memory and takes several times this |
 | `batch_max_files` | 20000 | Files in a batch |
-| `max_batches` | all | Stop after this many batches; the next run continues. Files that were rejected before come last, so they don't keep new ones waiting |
+| `max_batches` | all | Stop after this many batches; the next run continues. Files that were rejected before come last, so they don't keep new ones waiting, and of those the ones first that were not tried for longest. For that, each try of a rejected file adds a ledger row |
 | `read_slices` | the server's `threads`, at least 16 | Files downloaded at once |
 | `fast_parser_min_kb` | 100 | Smaller CSV files stay with the exact parser |
 | `exact_parser_max_mb` | 1500 | Larger CSV files go to DuckDB's reader in strict mode (parser `large`, see below), with a warning in the log. For JSON the limit is never above 64 |
@@ -390,10 +410,20 @@ SELECT target, file_name, rows_loaded, rows_rejected, first_error
   second listing in a batch of more than 1000 files. Only a file replaced by one of the same size within the same
   second goes unnoticed.
 - **Compressed files that are damaged:** what is checked is that the file is complete. For `.zst`, whose reader takes the
-  end of a cut-off file for the end of its data, `file_ingest` follows the blocks to the last one itself. This takes up to as long as
-  loading the file. For `.gz`, the length of the text is compared with the one at the end of the file. **Not** checked are the
+  end of a cut-off file for the end of its data, `file_ingest` follows the blocks to the last one itself. This takes one to
+  three times as long as loading the file, and memory: a file of 130 MB took 10 seconds instead of 5, and one of 1 GB took 36 instead
+  of 9 and 10 GB of memory instead of 6.5. A `.zst` file made of several frames that was cut exactly between two of them is a
+  complete file, so nothing shows that the rest is missing. For `.gz`, the length of the text is compared with the one at the end of the file. **Not** checked are the
   checksums inside the files: the server doesn't do it and SQL can't. A bit that flipped in storage and changes a value,
   but not the length, goes unnoticed; so does one in a `.zst` file that still unpacks. Object stores have checksums of their own against that.
+  - **Compressed files over 1 GB are read without this check**, because it needs the whole file as one value. The log warns
+    each time. So a `.zst` file of that size that was cut short loads as far as it goes. Send such files in parts.
+  - A sound `.gz` or `.zst` file can be rejected too: the server doesn't read every kind (`.gz` with a checksum of its header
+    or with zero bytes after its end, `.zst` with a very large window), and in a `.gz` file a text with the bytes 1F 1E
+    in a row looks too short. The reason then says that the file is damaged *or* that the server can't read it. Send it as
+    a plain file, or compress it in another way.
+  - In rare cases the server reads a damaged `.json.gz` differently each time. Then the search for the file that can't be read
+    doesn't find it, and the model fails also with `skip_row`. Run it again, or remove the file.
 - **Errors with `on_load_error: abort`** are those of the server, and its message for a failed cast shows the value
   (`Could not convert string 'x' to INT64`), as with any other model. `skip_row` never shows values.
 - **Killed runs:** if dbt is killed during a run with `abort` on a DuckDB table, its transaction stays open on the server
@@ -439,6 +469,9 @@ Snowflake's behaviour was not confirmed for these; the defaults are our reading 
 - `replace_invalid_characters` writes one U+FFFD for each broken sequence: a character that was cut off counts once,
   however many of its bytes are left.
 - For JSON, `null_if` is applied after the model's expressions, so an expression that returns an empty string gives NULL.
+
+- With `escape_unenclosed_field`, an unquoted last field that ends in a single `\` before CRLF loads from a plain file. In a
+  `.gz` or `.zst` file the row is rejected.
 
 ## How files are parsed
 

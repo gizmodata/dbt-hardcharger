@@ -733,13 +733,14 @@
 
 {% macro _fi_clean_header(x) -%}{{ return("regexp_replace(ltrim(coalesce(" ~ x ~ ", ''), chr(65279)), '\\r$', '')") }}{%- endmacro %}
 
-{# At the end of a run: how many more header layouts there were than the log described, and the extra columns in them
-   that it didn't name. #}
+{# At the end of a run: how many more header layouts there were than the log described, the columns that they lack, and
+   the extra columns in them that it didn't name. #}
 {% macro _fi_tell_layouts(told, ledger) -%}
   {%- if told['more'] -%}
     {%- set extra = told['extra'] | reject('in', told['shown']) | list -%}
     {{ log(model.name ~ ": " ~ ("WARNING: " if extra else "") ~ told['more'] | length ~ " more header layout(s) in " ~ told['more'].values() | sum ~ " file(s); the column layout of " ~ ledger ~ " has the one of each file"
-         ~ (". Extra columns in them that are not loaded: " ~ extra[:10] | join(', ') ~ (" and " ~ (extra | length - 10) ~ " more" if extra | length > 10 else "") if extra else ""), info=True) }}
+         ~ (". Extra columns in them that are not loaded: " ~ extra[:10] | join(', ') ~ (" and " ~ (extra | length - 10) ~ " more" if extra | length > 10 else "") if extra else "")
+         ~ (". Columns that some of them lack, which are NULL: " ~ told['missing'] | join(', ') if told['missing'] else ""), info=True) }}
   {%- endif -%}
 {%- endmacro %}
 
@@ -890,8 +891,9 @@
    are few, so they are read once more, and their text is changed to what skip_header expects. The
    exact parser then reads them like any other file. Returns notes for the ledger, by the
    line of the header (0: none); the table found has the line of each file.
-     header_search      the first line, of so many from the top, that is this feed's header (_fi_is_ours); the
-                        lines above it are skipped
+     header_search      the first line, of so many from the top, with half of the names the model reads is the
+                        header; if there is none, the one with the most known names of those that are this feed's
+                        (_fi_is_ours). The lines above it are skipped
      headerless_layout  the file has no header if its first record has exactly this many fields, none
                         of them is a known column name, and one is empty or starts with a digit,
                         which a header's don't. #}
@@ -910,10 +912,12 @@
   {%- set names = [] -%}{%- for x in (h['names'] + (h['headerless'] or [])) | unique if x -%}{%- do names.append(_fi_str(x)) -%}{%- endfor -%}
   {%- set headerless = "line_no = 0 and len(names) = " ~ h['headerless'] | length ~ " and not list_has_any(names, [" ~ names | join(', ') ~ "]) and len(list_filter(names, lambda x: regexp_matches(x, '^([-+]?[0-9]|$)'))) > 0" if h['headerless'] else 'false' -%}
   {%- do run_query("create or replace temp table " ~ tmp ~ "found as
-        with parsed as (select url, line_no, names, list_filter(names, lambda x: x <> '') as filled, len(list_intersect(names, [" ~ known | join(', ') ~ "])) as hits from " ~ tmp ~ "top join (" ~ _fi_line_names(tmp ~ 'top', f, grammar) ~ ") using (line))
-        , placed as (select url, coalesce(min(line_no) filter (line_no > 0 and " ~ _fi_is_ours(h) ~ "), min(line_no) filter (" ~ headerless ~ ")) as header_line from parsed group by url having header_line is not null)
-        select f.url, f.header_line, count(*) filter (p.line_no between 1 and f.header_line - 1 and len(p.filled) * 2 > len(w.filled) and (len(list_distinct(p.filled)) * 2 > len(w.filled) or len(list_filter(p.filled, lambda x: regexp_matches(x, '^[-+]?[0-9]'))) > 0)) as data_above
+        with parsed as (select url, line_no, names, list_filter(names, lambda x: x <> '') as filled, len(list_intersect(names, [" ~ known | join(', ') ~ "])) as hits, " ~ _fi_known_names(h, 'names') ~ " as known from " ~ tmp ~ "top join (" ~ _fi_line_names(tmp ~ 'top', f, grammar) ~ ") using (line))
+        , placed as (select url, coalesce(min(line_no) filter (line_no > 0 and " ~ _fi_has_half(h) ~ "), arg_max(line_no, known * 1000000 - line_no) filter (line_no > 0 and " ~ _fi_is_ours(h) ~ "), min(line_no) filter (" ~ headerless ~ ")) as header_line from parsed group by url having header_line is not null)
+        select f.url, f.header_line, w.known as known, w.line_no > 0 and w." ~ _fi_has_half(h) ~ " as half, count(*) filter (p.line_no between 1 and f.header_line - 1 and len(p.filled) * 2 > len(w.filled) and (len(list_distinct(p.filled)) * 2 > len(w.filled) or len(list_filter(p.filled, lambda x: regexp_matches(x, '^[-+]?[0-9]'))) > 0)) as data_above
         from placed as f join parsed as p using (url) join parsed as w on w.url = f.url and w.line_no = f.header_line group by all") -%}
+  {#- A file whose own header line will do, if only just: another line must be a better one. -#}
+  {%- do run_query("delete from " ~ tmp ~ "found where url in (select url from " ~ tmp ~ "found as f join " ~ tmp ~ "headers as h using (url) where h.ours and not f.half and (f.header_line = 0 or f.known <= " ~ _fi_known_names(h, 'names') ~ "))") -%}
   {#- A title or a note is one text, maybe repeated in every cell, or fills few of the cells. A line above the
       header that fills most of them with different texts, or has a number, may be data of a file put together
       from two, which must not be skipped without a word. -#}
@@ -937,8 +941,9 @@
    model reads are in it: at least half of them. Or, if header_columns lists the feed's names, seen from the file: it
    has at least 5 of them, at most one in ten of its names is not known, and the model reads one or more. A line of
    data has no such names, and a few common ones (id, name, date) say nothing about whose header it is. #}
+{% macro _fi_has_half(h) -%}{{ return("hits * 2 >= " ~ h['wanted'] | length) }}{%- endmacro %}
 {% macro _fi_is_ours(h) -%}
-  {%- set half = "hits * 2 >= " ~ h['wanted'] | length -%}
+  {%- set half = _fi_has_half(h) -%}
   {%- if not h['listed'] -%}{{ return(half) }}{%- endif -%}
   {{ return("(" ~ half ~ " or hits > 0 and " ~ _fi_known_names(h, 'names') ~ " >= 5 and (len(list_distinct(names)) - " ~ _fi_known_names(h, ['names', 'ignore']) ~ ") * 10 <= len(list_distinct(names)))") }}
 {%- endmacro %}
@@ -973,7 +978,12 @@
   {%- set copies = {} -%}
   {#- Not this feed's header, or no header at all. -#}
   {%- set strange = "url in (select url from " ~ tmp ~ "headers where not ours)" -%}
-  {%- set notes = _fi_find_headers(tmp, f, h, grammar, slices, strange, known) if h['search'] or h['headerless'] else {} -%}
+  {%- set weak = "url in (select url from " ~ tmp ~ "headers where not coalesce(" ~ _fi_has_half(h) ~ ", false))" -%}
+  {%- if h['search'] -%}
+    {#- A line with only some of the names can stand above the real header, and these files can't be searched. -#}
+    {%- do run_query("update " ~ tmp ~ "headers set ours = false where " ~ weak ~ " and url in (select url from " ~ tmp ~ "plan where parser = 'large')") -%}
+  {%- endif -%}
+  {%- set notes = _fi_find_headers(tmp, f, h, grammar, slices, weak if h['search'] else strange, known) if h['search'] or h['headerless'] else {} -%}
   {%- set why = "'unrecognised header: it has ' || h.hits || ' of ' || " ~ h['wanted'] | length ~ " || ' expected names'" -%}
   {%- do run_query("update " ~ tmp ~ "plan as p set " ~ ("layout = 'by position; ' || " if h['by_position'] else "reject = ") ~ why ~ " from " ~ tmp ~ "headers as h where h.url = p.url and p." ~ strange) -%}
   {%- for file in run_query("select to_json(names)::varchar as names, count(*) as n, arg_min(p.file_name, p.last_modified) from " ~ tmp ~ "headers join " ~ tmp ~ "plan as p using (url) where not (" ~ strange ~ ") group by names order by 2 desc, 1").rows -%}
@@ -992,6 +1002,7 @@
       {%- if m['tell'] and m['layout'] not in told['layouts'] and told['layouts'] | length >= 5 -%}
         {%- do told['more'].update({m['layout']: told['more'].get(m['layout'], 0) + file[1] | int}) -%}
         {%- for name in m['extra'] if name not in told['extra'] -%}{%- do told['extra'].append(name) -%}{%- endfor -%}
+        {%- for name in m['missing'] if name not in told['missing'] -%}{%- do told['missing'].append(name) -%}{%- endfor -%}
       {%- elif m['tell'] and m['layout'] not in told['layouts'] -%}
         {%- do told['layouts'].append(m['layout']) -%}
         {%- do told['shown'].extend(m['extra']) -%}
@@ -1126,7 +1137,7 @@
   {%- elif line -%}{{ return("the server's CSV reader can't read the file: it stops at line " ~ line.group(1)) }}
   {%- elif 'is not latin-1 encoded' in error -%}{{ return("the file has bytes from 0x80 to 0x9F, which are no characters in ISO-8859-1; it is probably Windows-1252. Send it as UTF-8, or uncompressed and smaller than exact_parser_max_mb") }}
   {%- elif 'compression type is not supported' in error -%}{{ return("the server can't read this kind of compression; use gzip or zstd") }}
-  {%- elif 'IO Error' in error -%}{{ return('the compressed file is damaged or cut short') }}
+  {%- elif 'IO Error' in error -%}{{ return("the server can't unpack the compressed file: it is damaged or cut short, or written in a way that the server doesn't know") }}
   {%- endif -%}
   {{ return("the server can't read the file") }}
 {%- endmacro %}
@@ -1264,6 +1275,10 @@
 
 {% macro _fi_utf16() -%}{{ return("'the file is UTF-16, which can''t be read; save it as UTF-8'") }}{%- endmacro %}
 
+{# Larger files are read without the checks below, in bytes. They take the whole file as one value, up to 4 GB is
+   possible, and several times its size in memory. #}
+{% macro _fi_max_packed() -%}{{ return(1000000000) }}{%- endmacro %}
+
 {# DuckDB's zstd reader takes the end of a file for the end of its data: of a file that was cut short it gives
    the first part, without an error. So walk through the blocks of each .zst file from its bytes (RFC 8878,
    section 3.1): the last frame must have its last block, and nothing may follow it. For .gz files, whose reader does
@@ -1274,6 +1289,11 @@
 {% macro _fi_check_packed(tmp, batch, slices) -%}
   {%- do run_query("drop table if exists " ~ tmp ~ "packed") -%}
   {%- set files = "select url, size from " ~ tmp ~ "plan where batch = " ~ batch ~ " and reject is null and regexp_matches(url, " ~ _fi_str(_fi_packed('gz|zst')) ~ ")" -%}
+  {%- set big = run_query("select count(*), min(url) from (" ~ files ~ ") where size > " ~ _fi_max_packed()).rows[0] -%}
+  {%- if big[0] | int -%}
+    {{ log(model.name ~ ": WARNING: " ~ big[0] ~ " compressed file(s) over " ~ _fi_max_packed() // 1000000 ~ " MB, for example " ~ big[1] ~ ", are read without checking that they are complete", info=True) }}
+  {%- endif -%}
+  {%- set files = files ~ " and size <= " ~ _fi_max_packed() -%}
   {%- set count = run_query("select count(*) from (" ~ files ~ ")").rows[0][0] | int -%}
   {%- if not count -%}{{ return(false) }}{%- endif -%}
   {%- set k = [slices, count] | min -%}
@@ -1312,11 +1332,13 @@
    lines says how long the text was that the reader gave: the lines, and one or two bytes for each line end.
    Where that doesn't fit, read it again with new_line = '\n': each CR and each LF then ends a line, so the length is exact.
    And if the file was put together from several, each part has its own length before the next one starts.
-   Not checked: a file with lines that were left out because they are too long. #}
+   Not checked: a file with lines that were left out because they are too long, or with a very long one that isn't UTF-8. #}
 {% macro _fi_check_length(tmp, batch, f) -%}
   {%- set csv = f['type'] == 'csv' -%}
   {%- set lines = "select url, " ~ ("count(*)" if csv else "any_value(n)") ~ " as n, coalesce(sum(bytes), 0) as bytes from " ~ tmp ~ "lines group by url" -%}
-  {%- set unread = "select file_path as url, count(*) as n, sum(strlen(csv_line)) as bytes, bool_and(invalid) as known from (select s.file_path, r.line, any_value(r.csv_line) as csv_line, bool_and(r.error_type::varchar = 'INVALID ENCODING') as invalid from %s as r join %i as s using (scan_id, file_id) group by all) group by 1" -%}
+  {#- The length of a rejected line. Its text can start with the line ends before it, and stops at 10000 characters. -#}
+  {%- set rejected = "strlen(ltrim(csv_line, chr(13) || chr(10)))" -%}
+  {%- set unread = "select file_path as url, count(*) as n, sum(size) as bytes, bool_and(invalid) as known from (select s.file_path, r.line, any_value(" ~ rejected ~ ") as size, bool_and(r.error_type::varchar = 'INVALID ENCODING') as invalid from %s as r join %i as s using (scan_id, file_id) group by all) group by 1" -%}
   {%- set doubtful = "select p.url, " ~ _fi_open('p.url') ~ " as name, z.text_size from " ~ tmp ~ "plan as p join " ~ tmp ~ "packed as z using (url) left join (" ~ lines ~ ") as l using (url) left join ("
         ~ (unread | replace('%s', tmp ~ 'unread_lines') | replace('%i', tmp ~ 'unread_lines_in') if csv else "select null::varchar as url, 0 as n, 0 as bytes, true as known where false") ~ ") as u using (url)
         where p.batch = " ~ batch ~ " and p.reject is null and z.text_size is not null and coalesce(u.known, true)
@@ -1324,22 +1346,22 @@
                 or z.text_size - (coalesce(l.bytes, 0) + coalesce(u.bytes, 0)) % 4294967296 between 2 * (coalesce(l.n, 0) + coalesce(u.n, 0)) - 2 and 2 * (coalesce(l.n, 0) + coalesce(u.n, 0)))" -%}
   {%- for file in run_query(doubtful).rows -%}
     {%- set read = run_query("select count(*) + coalesce(sum(" ~ ("length(line)" if f['latin1'] else "strlen(line)") ~ "), 0) from (" ~ _fi_lines_reader(f, _fi_str(file[1]), ", ignore_errors = true, store_rejects = true, rejects_table = '" ~ tmp ~ "ends', rejects_scan = '" ~ tmp ~ "ends_in', new_line = '\\n'") ~ ")").rows[0][0] | int -%}
-    {%- set unread = run_query("select count(*) + coalesce(sum(strlen(csv_line)), 0) from (select line, any_value(csv_line) as csv_line from " ~ tmp ~ "ends group by line)").rows[0][0] | int -%}
+    {%- set unread = run_query("select count(*) + coalesce(sum(size), 0), coalesce(max(shown), 0) >= 10000 from (select line, any_value(" ~ rejected ~ ") as size, max(strlen(csv_line)) as shown from " ~ tmp ~ "ends group by line)").rows[0] -%}
     {%- do run_query(_fi_drop_sql(tmp, ['ends', 'ends_in'])) -%}
-    {%- set length = read + unread -%}
+    {%- set length = read + unread[0] | int -%}
     {#- Where another part may start: the first bytes of a gzip file, as programs write them. The four bytes
         before are the length of the part that ends there. -#}
     {%- set parts = run_query("select coalesce(sum(('0x' || t[7:8] || t[5:6] || t[3:4] || t[1:2])::bigint), 0) from (
           select lag(right(x, 8)) over w as t, x[1:14] as h, coalesce(sum(length(x)) over (order by i rows between unbounded preceding and 1 preceding), 0) % 2 = 0 as whole
           from (select unnest(string_split(x, '1F8B08')) as x, generate_subscripts(string_split(x, '1F8B08'), 1) as i from (select hex(content) as x from read_blob(" ~ _fi_str(file[1]) ~ "))) window w as (order by i))
           where whole and length(t) = 8 and regexp_matches(h, '^[01][0-9A-F]{9}0[0-4](0[0-9A-F]|FF)')").rows[0][0] | int -%}
-    {%- set ns = namespace(ok=false) -%}
+    {%- set ns = namespace(ok=unread[1]) -%}
     {%- for total in [file[2] | int, file[2] | int + parts] -%}
       {#- One less if the last line has no end; three more for a mark at the start, which the lines don't have. -#}
       {%- if (length - total + 3) % 4294967296 in (0, 1, 3, 4) -%}{%- set ns.ok = true -%}{%- endif -%}
     {%- endfor -%}
     {%- if not ns.ok -%}
-      {%- do run_query("update " ~ tmp ~ "plan set parser = null, reject = 'the compressed file is damaged: its text is not as long as the end of the file says' where url = " ~ _fi_str(file[0])) -%}
+      {%- do run_query("update " ~ tmp ~ "plan set parser = null, reject = 'the text that the server got out of the compressed file is not as long as the end of the file says: the file is damaged, or the server can''t read all of it' where url = " ~ _fi_str(file[0])) -%}
     {%- endif -%}
   {%- endfor -%}
 {%- endmacro %}
@@ -1821,7 +1843,7 @@
   {%- set listed = _fi_header_names(config.get('header_columns')) if config.get('header_columns') else none -%}
   {%- set parsed = _fi_parse_model(sql, stage_columns, f['type'] == 'json', listed, any_name=f['type'] == 'csv' and f['skip'] > 0 and not listed and config.get('match_columns') != 'position') -%}
   {%- set header = _fi_header_config(f, parsed, listed) -%}
-  {%- set told = {'layouts': [], 'shown': [], 'more': {}, 'extra': []} -%}  {#- layouts described in the log -#}
+  {%- set told = {'layouts': [], 'shown': [], 'more': {}, 'extra': [], 'missing': []} -%}  {#- layouts described in the log -#}
   {%- set stub = [] -%}
   {%- for i in range(1, parsed['width'] + 1) -%}{%- do stub.append("null::" ~ ('json' if f['type'] == 'json' else 'varchar') ~ " as c" ~ i) -%}{%- endfor -%}
   {%- for column in parsed['named'].values() -%}{%- for name in column['spelled'] -%}{%- do stub.append("null::varchar as " ~ adapter.quote(name)) -%}{%- endfor -%}{%- endfor -%}
@@ -1870,8 +1892,9 @@
   {%- do run_query("set variable fi_globs = [" ~ glob_list | join(', ') ~ "]") -%}
   {%- set ci = file_ingest_newest_files() if config.get('ci_mode_enabled', default=true) else none -%}
   {%- do run_query("drop table if exists " ~ tmp ~ "plan") -%}
-  {#- Files that were rejected before come last: with max_batches they would else fill every run, and the files
-      behind them would never load. -#}
+  {#- Files that were rejected before come last, and of those the ones first that were not tried for longest: with
+      max_batches they would else fill every run, and the files behind them would never load.
+      again: another version of the file is loaded already. -#}
   {%- do run_query("create temp table " ~ tmp ~ "plan as
       with listed as (
         " ~ _fi_listing(globs if not flags.EMPTY else [], location, file_pattern) ~ "
@@ -1883,13 +1906,13 @@
             and (l.last_modified is null or date_trunc('second', l.last_modified) = date_trunc('second', c.last_modified))
             and (l.file_size is null or l.file_size = c.size))
       ), ordered as (
-        select *, exists (select 1 from " ~ ledger ~ " as l where l.target = " ~ _fi_str(key) ~ " and l.generation = " ~ _fi_str(generation) ~ " and l.event = 'reject'
-                          and l.file_name = c.file_name and l.last_modified = c.last_modified and l.file_size = c.size) as rejected from pending as c
+        select c.*, max(l.loaded_at) filter (l.event = 'reject' and l.last_modified = c.last_modified and l.file_size = c.size) as rejected, coalesce(bool_or(l.event in ('load', 'seed')), false) as again
+        from pending as c left join " ~ ledger ~ " as l on l.target = " ~ _fi_str(key) ~ " and l.generation = " ~ _fi_str(generation) ~ " and l.file_name = c.file_name group by all
       ), running as (
-        select *, sum(size) over w - size as bytes_before, row_number() over w - 1 as files_before from ordered window w as (order by rejected, last_modified, url)
+        select *, sum(size) over w - size as bytes_before, row_number() over w - 1 as files_before from ordered window w as (order by rejected nulls first, last_modified, url)
       )
       select url, file_name, size, last_modified, md5(file_name || '|' || size || '|' || last_modified) as content_key, now() as scan_time,
-             dense_rank() over (order by bytes_before // " ~ settings['batch_max_mb'] * 1000000 ~ ", files_before // " ~ settings['batch_max_files'] ~ ") as batch, null::varchar as parser, null::varchar as layout, 0 as map_id, null::int as width, null::bigint as records, 0 as top,
+             dense_rank() over (order by bytes_before // " ~ settings['batch_max_mb'] * 1000000 ~ ", files_before // " ~ settings['batch_max_files'] ~ ") as batch, null::varchar as parser, null::varchar as layout, 0 as map_id, null::int as width, null::bigint as records, 0 as top, again,
              case when contains(url, '://') and contains(url, '\\') then 'the name of the file has a backslash, and the server can''t open such a name; rename the file'
                   when contains(url, '://') and contains(url, '?') and regexp_matches(url, '" ~ _fi_packed() ~ "') then 'the name of the compressed file has a question mark, and the server then doesn''t see that it is compressed; rename the file' end as reject
       from running") -%}
@@ -1919,7 +1942,7 @@
   {%- if not skip_errors -%}{%- do run_query("begin") -%}{%- endif -%}
   {%- set begin = "begin; " if skip_errors else "" -%}
   {%- set commit = "; commit" if skip_errors else "" -%}
-  {%- set totals = namespace(loaded=0, rejected=0, recorded=current['id']) -%}  {#- recorded: the generation the ledger is on -#}
+  {%- set totals = namespace(loaded=0, rejected=0, again=0, example=none, recorded=current['id']) -%}  {#- recorded: the generation the ledger is on -#}
   {%- if batches == 0 and prelude -%}
     {%- if current['files'] -%}{%- do prelude.append(_fi_start_row_sql(ledger, key, generation)) -%}{%- endif -%}
     {%- do run_query(begin ~ prelude | join('; ') ~ commit) -%}
@@ -1955,10 +1978,12 @@
       {%- set totals.recorded = generation -%}
     {%- endif -%}
     {#- Files that could not be read with certainty are recorded as 'reject', which does not count as loaded:
-        each run tries them again, and records them again only if the reason changed. -#}
-    {%- set new_reject = "p.reject is not null and not exists (select 1 from " ~ ledger ~ " as l where l.target = " ~ _fi_str(key) ~ " and l.generation = " ~ _fi_str(generation)
+        each run tries them again, and records them again only if the reason changed. Or always with
+        max_batches, which needs to know when each was tried. -#}
+    {%- set new_reject = "p.reject is not null" if settings['max_batches'] is not none else "p.reject is not null and not exists (select 1 from " ~ ledger ~ " as l where l.target = " ~ _fi_str(key) ~ " and l.generation = " ~ _fi_str(generation)
           ~ " and l.event = 'reject' and l.file_name = p.file_name and l.last_modified = p.last_modified and l.file_size = p.size and l.first_error = p.reject)" -%}
-    {%- set n = run_query("select count(*) filter (p.reject is null), count(*) filter (" ~ new_reject ~ ") from " ~ tmp ~ "plan as p where p.batch = " ~ batch).rows[0] -%}
+    {%- set n = run_query("select count(*) filter (p.reject is null), count(*) filter (" ~ new_reject ~ "), count(*) filter (p.again and p.reject is null), arg_min(p.file_name, p.last_modified) filter (p.again and p.reject is null) from " ~ tmp ~ "plan as p where p.batch = " ~ batch).rows[0] -%}
+    {%- set totals.again = totals.again + n[2] | int -%}{%- set totals.example = totals.example or n[3] -%}
     {#- What the ledger must still say when the batch commits. Creating the table conflicts with other
         runs by itself, so the first batch of a fresh load needs no check. -#}
     {%- set load_sql -%}
@@ -1991,6 +2016,9 @@
   {%- endfor -%}
   {%- if not skip_errors -%}{%- do run_query("commit") -%}{%- endif -%}
   {%- do _fi_tell_layouts(told, ledger) -%}
+  {%- if totals.again -%}
+    {{ log(model.name ~ ": " ~ totals.again ~ " file(s) loaded again, for example " ~ totals.example ~ ": they were replaced after an earlier load, whose rows stay in the table", info=True) }}
+  {%- endif -%}
   {%- if totals.rejected -%}
     {{ log(model.name ~ ": WARNING: " ~ totals.rejected ~ " row(s) rejected, " ~ totals.loaded ~ " loaded; see rows_rejected and first_error in " ~ ledger, info=True) }}
   {%- endif -%}

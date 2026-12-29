@@ -201,11 +201,12 @@ def test_the_example_in_the_readme(example_project):
     ]
 
 
-def test_the_examples_in_the_documentation(example_project):
+def test_the_examples_in_the_documentation(example_project, s3_client):
     p = example_project
     found = use_examples(project=p, document="docs/file-ingest.md")
     assert [name for kind, name, _ in found if kind == "model"] == [
         "orders",
+        "orders_current",
         "deliveries",
         "customers",
         "customers_listed",
@@ -227,6 +228,23 @@ def test_the_examples_in_the_documentation(example_project):
     assert p.q("select id, city from @reports order by 1") == [(1, "Rome"), (2, "Oslo")]
     assert p.q("select id, total from @invoices order by 1") == [(1, 5), (3, 7)]
     assert p.q("select id, city from @merged order by 1") == [(1, "Rome"), (2, "Oslo")]
+
+    # A file that is replaced: both versions are in the table, and the statements choose.
+    newer = b"Order ID,Status,Note\n1,shipped,\n"
+    s3_client.put_object(Bucket="my-bucket", Key="orders/orders_20260101.csv", Body=newer)
+    p.run("--select", "orders")
+    assert "1 file(s) loaded again, for example orders/orders_20260101.csv" in p.output
+    assert p.q("select status from @orders where order_id = 1 order by 1") == [
+        ("open",),
+        ("shipped",),
+    ]
+    current = [(1, "shipped"), (2, "closed")]
+    assert p.q("select order_id, status from @orders_current order by 1") == current
+    (qualify,) = re.findall(
+        pattern=r"`(QUALIFY file_last_modified = .*?)`",
+        string=(ROOT / "docs/file-ingest.md").read_text(),
+    )
+    assert p.q(f"from (select order_id, status from @orders {qualify}) order by 1") == current
 
     queries = [body for kind, _, body in found if kind == "query"]
     assert len(queries) == 2
