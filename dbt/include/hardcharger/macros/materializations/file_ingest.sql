@@ -175,15 +175,23 @@
         {%- endif -%}
         {%- set mod = 'null::timestamp' if mod_col not in types
               else (adapter.quote(mod_col) ~ " at time zone 'UTC'" if 'TIME ZONE' in (types[mod_col] | upper) else adapter.quote(mod_col) ~ '::timestamp') -%}
+        {#- A row without a time says nothing about the version of its file: take the one that is there now, so that
+            the file loads again if it is replaced later. -#}
+        {%- set there = "__fi_seed_" ~ invocation_id | replace('-', '') -%}
+        {%- do run_query("create or replace temp table " ~ there ~ " as "
+              ~ _fi_listing(_fi_globs(location, node.config.get('list_glob'), node.config.get('file_pattern')), location, node.config.get('file_pattern'))) -%}
         {%- do run_query("begin; " ~ _fi_start_row_sql(ledger, key, gen) ~ "; insert into " ~ ledger ~ " by name select "
-              ~ _fi_str(key) ~ " as target, " ~ _fi_str(gen) ~ " as generation, 'seed' as event, " ~ adapter.quote(file_col) ~ " as file_name, "
-              ~ mod ~ " as last_modified, count(*) as rows_loaded, now() at time zone 'UTC' as loaded_at, " ~ _fi_str(invocation_id)
-              ~ " as invocation_id from " ~ relation ~ " where " ~ adapter.quote(file_col) ~ " is not null group by all; commit") -%}
+              ~ _fi_str(key) ~ " as target, " ~ _fi_str(gen) ~ " as generation, 'seed' as event, t.file_name, coalesce(t.last_modified, l.last_modified) as last_modified, sum(t.n)::bigint as rows_loaded, now() at time zone 'UTC' as loaded_at, "
+              ~ _fi_str(invocation_id) ~ " as invocation_id from (select " ~ adapter.quote(file_col) ~ " as file_name, " ~ mod ~ " as last_modified, count(*) as n from "
+              ~ relation ~ " where " ~ adapter.quote(file_col) ~ " is not null group by all) as t left join " ~ there ~ " as l on l.file_name = t.file_name group by all; commit") -%}
         {%- set seeded = "select file_name, last_modified from " ~ ledger ~ " where event = 'seed' and generation = " ~ _fi_str(gen) -%}
         {%- set n = run_query("select count(*) from (" ~ seeded ~ ")").rows[0][0] -%}
-        {%- set files = run_query("select count(*), count(*) filter (exists (select 1 from (" ~ seeded ~ ") as s where s.file_name = l.file_name and (s.last_modified is null or date_trunc('second', s.last_modified) = date_trunc('second', l.last_modified)))) from ("
-              ~ _fi_listing(_fi_globs(location, node.config.get('list_glob'), node.config.get('file_pattern')), location, node.config.get('file_pattern')) ~ ") as l").rows[0] -%}
+        {%- set files = run_query("select count(*), count(*) filter (exists (select 1 from (" ~ seeded ~ ") as s where s.file_name = l.file_name and (s.last_modified is null or date_trunc('second', s.last_modified) = date_trunc('second', l.last_modified)))) from " ~ there ~ " as l").rows[0] -%}
+        {%- do run_query("drop table " ~ there) -%}
         {{ log("file_ingest_seed: " ~ relation ~ ": " ~ n ~ " files marked as loaded; " ~ files[1] ~ " of the " ~ files[0] ~ " files in the location are among them, the next run loads the others", info=True) }}
+        {%- if mod_col not in types and files[1] | int -%}
+          {{ log("file_ingest_seed: WARNING: " ~ relation ~ " has no column with metadata_file_last_modified, so nobody knows which version of a file its rows are from. The files are marked in the version that is there now. If one was replaced after it was loaded, its new rows are missing: use --full-refresh", info=True) }}
+        {%- endif -%}
         {%- if n | int and files[0] | int and not files[1] | int -%}
           {{ log("file_ingest_seed: WARNING: " ~ relation ~ ": not one file in the location is marked. Compare the names and times in " ~ ledger ~ " with the files before the next run", info=True) }}
         {%- endif -%}
@@ -914,10 +922,24 @@
   {%- do run_query("create or replace temp table " ~ tmp ~ "found as
         with parsed as (select url, line_no, names, list_filter(names, lambda x: x <> '') as filled, len(list_intersect(names, [" ~ known | join(', ') ~ "])) as hits, " ~ _fi_known_names(h, 'names') ~ " as known from " ~ tmp ~ "top join (" ~ _fi_line_names(tmp ~ 'top', f, grammar) ~ ") using (line))
         , placed as (select url, coalesce(min(line_no) filter (line_no > 0 and " ~ _fi_has_half(h) ~ "), arg_max(line_no, known * 1000000 - line_no) filter (line_no > 0 and " ~ _fi_is_ours(h) ~ "), min(line_no) filter (" ~ headerless ~ ")) as header_line from parsed group by url having header_line is not null)
-        select f.url, f.header_line, w.known as known, w.line_no > 0 and w." ~ _fi_has_half(h) ~ " as half, count(*) filter (p.line_no between 1 and f.header_line - 1 and len(p.filled) * 2 > len(w.filled) and (len(list_distinct(p.filled)) * 2 > len(w.filled) or len(list_filter(p.filled, lambda x: regexp_matches(x, '^[-+]?[0-9]'))) > 0)) as data_above
+        select f.url, f.header_line, w.known as known, w.line_no > 0 and w." ~ _fi_has_half(h) ~ " as half, count(*) filter (p.line_no between 1 and f.header_line - 1 and len(p.filled) * 2 > len(w.filled) and (len(list_distinct(p.filled)) * 2 > len(w.filled) or len(list_filter(p.filled, lambda x: regexp_matches(x, '^[-+]?[0-9]'))) > 0)) as data_above,
+          count(*) filter (p.line_no between 1 and f.header_line - 1 and len(p.filled) > 1 and len(list_filter(p.filled, lambda x: regexp_matches(x, '^[-+]?[0-9]'))) > 0) as rows_above
         from placed as f join parsed as p using (url) join parsed as w on w.url = f.url and w.line_no = f.header_line group by all") -%}
   {#- A file whose own header line will do, if only just: another line must be a better one. -#}
-  {%- do run_query("delete from " ~ tmp ~ "found where url in (select url from " ~ tmp ~ "found as f join " ~ tmp ~ "headers as h using (url) where h.ours and not f.half and (f.header_line = 0 or f.known <= " ~ _fi_known_names(h, 'names') ~ "))") -%}
+  {%- set own_half = "coalesce(" ~ _fi_has_half(h) ~ ", false)" -%}
+  {%- set own_known = _fi_known_names(h, 'names') -%}
+  {%- do run_query("delete from " ~ tmp ~ "found where url in (select url from " ~ tmp ~ "found as f join " ~ tmp ~ "headers as h using (url) where h.ours and (" ~ own_half ~ " or not f.half and (f.header_line = 0 or f.known <= " ~ own_known ~ ")))") -%}
+  {%- if h['search'] -%}
+    {#- Is there a line below the header that could be it as well? Then one of them is a list of columns, or the file was
+        put together from two: a guess would read the wrong columns without a word. -#}
+    {%- do run_query("create or replace temp table " ~ tmp ~ "rivals as
+          with chosen as (select url, header_line as line_no, known, half from " ~ tmp ~ "found where header_line > 0
+            union all select url, " ~ f['skip'] ~ ", " ~ own_known ~ ", " ~ own_half ~ " from " ~ tmp ~ "headers where ours and url in (select url from " ~ tmp ~ "moved) and url not in (select url from " ~ tmp ~ "found))
+          , parsed as (select url, line_no, names, len(list_intersect(names, [" ~ known | join(', ') ~ "])) as hits from " ~ tmp ~ "top join (" ~ _fi_line_names(tmp ~ 'top', f, grammar) ~ ") using (line))
+          , lines as (select url, line_no, " ~ own_known ~ " as known, " ~ own_half ~ " as half, " ~ _fi_is_ours(h) ~ " as ours from parsed)
+          select c.url, c.line_no as first_line, min(p.line_no) as other_line from chosen as c join lines as p using (url) where p.line_no > c.line_no and p.ours and p.known >= c.known and (p.half or not c.half) group by all") -%}
+    {%- do run_query("update " ~ tmp ~ "plan as p set reject = 'line ' || r.first_line || ' and line ' || r.other_line || ' could both be the header' from " ~ tmp ~ "rivals as r where r.url = p.url; delete from " ~ tmp ~ "headers where url in (select url from " ~ tmp ~ "rivals); delete from " ~ tmp ~ "found where url in (select url from " ~ tmp ~ "rivals); drop table " ~ tmp ~ "rivals") -%}
+  {%- endif -%}
   {#- A title or a note is one text, maybe repeated in every cell, or fills few of the cells. A line above the
       header that fills most of them with different texts, or has a number, may be data of a file put together
       from two, which must not be skipped without a word. -#}
@@ -983,7 +1005,9 @@
     {#- A line with only some of the names can stand above the real header, and these files can't be searched. -#}
     {%- do run_query("update " ~ tmp ~ "headers set ours = false where " ~ weak ~ " and url in (select url from " ~ tmp ~ "plan where parser = 'large')") -%}
   {%- endif -%}
-  {%- set notes = _fi_find_headers(tmp, f, h, grammar, slices, weak if h['search'] else strange, known) if h['search'] or h['headerless'] else {} -%}
+  {#- A header without some of the feed's names may be a list of columns above the real one. -#}
+  {%- set unsure = "url in (select url from " ~ tmp ~ "headers where not coalesce(" ~ _fi_has_half(h) ~ ", false)" ~ (" or " ~ _fi_known_names(h, 'names') ~ " < " ~ h['entries'] | map('join', '\n') | unique | list | length if h['listed'] else "") ~ ")" -%}
+  {%- set notes = _fi_find_headers(tmp, f, h, grammar, slices, unsure if h['search'] else strange, known) if h['search'] or h['headerless'] else {} -%}
   {%- set why = "'unrecognised header: it has ' || h.hits || ' of ' || " ~ h['wanted'] | length ~ " || ' expected names'" -%}
   {%- do run_query("update " ~ tmp ~ "plan as p set " ~ ("layout = 'by position; ' || " if h['by_position'] else "reject = ") ~ why ~ " from " ~ tmp ~ "headers as h where h.url = p.url and p." ~ strange) -%}
   {%- for file in run_query("select to_json(names)::varchar as names, count(*) as n, arg_min(p.file_name, p.last_modified) from " ~ tmp ~ "headers join " ~ tmp ~ "plan as p using (url) where not (" ~ strange ~ ") group by names order by 2 desc, 1").rows -%}
@@ -1014,6 +1038,10 @@
   {%- for at, note in notes.items() -%}
     {%- do run_query("update " ~ tmp ~ "plan as p set layout = p.layout || " ~ _fi_str('; ' ~ note) ~ " from " ~ tmp ~ "found as f where f.url = p.url and f.header_line = " ~ at ~ " and p.reject is null") -%}
     {%- set n = run_query("select count(*), arg_min(file_name, last_modified) from " ~ tmp ~ "plan join " ~ tmp ~ "found using (url) where header_line = " ~ at).rows[0] -%}
+    {%- set above = run_query("select count(*), sum(rows_above), arg_min(file_name, last_modified) from " ~ tmp ~ "plan join " ~ tmp ~ "found using (url) where header_line = " ~ at ~ " and rows_above > 0 and reject is null").rows[0] -%}
+    {%- if above[0] | int -%}
+      {{ log(model.name ~ ": WARNING: " ~ above[0] ~ " file(s), for example " ~ above[2] ~ ", have " ~ above[1] ~ " line(s) above the header that look like rows of a small table. They are not loaded", info=True) }}
+    {%- endif -%}
     {{ log(model.name ~ ": " ~ n[0] ~ " file(s), for example " ~ n[1] ~ ", have " ~ ("their " if at else "") ~ note ~ ("" if at else "; read as headerless_layout, first line included"), info=True) }}
   {%- endfor -%}
   {%- if h['rows'] -%}
@@ -1332,7 +1360,8 @@
    lines says how long the text was that the reader gave: the lines, and one or two bytes for each line end.
    Where that doesn't fit, read it again with new_line = '\n': each CR and each LF then ends a line, so the length is exact.
    And if the file was put together from several, each part has its own length before the next one starts.
-   Not checked: a file with lines that were left out because they are too long, or with a very long one that isn't UTF-8. #}
+   Not checked: a file with lines that were left out because they are too long, or with a very long one that isn't UTF-8.
+   (Reading it as latin-1 is no way out: the reader then refuses the bytes 80 to 9F.) #}
 {% macro _fi_check_length(tmp, batch, f) -%}
   {%- set csv = f['type'] == 'csv' -%}
   {%- set lines = "select url, " ~ ("count(*)" if csv else "any_value(n)") ~ " as n, coalesce(sum(bytes), 0) as bytes from " ~ tmp ~ "lines group by url" -%}

@@ -75,6 +75,46 @@ def test_header_search_prefers_half_of_the_names_to_more_known_ones(p):
     ]
 
 
+READ = [FEED[i - 1] for i in (1, 4, 12, 13, 14, 15, 16)]
+
+
+@pytest.mark.parametrize("title", ["", "A report\n"])
+def test_header_search_rejects_a_file_with_two_possible_headers(p, title):
+    """The columns that somebody needs, listed above the real header, are in other places."""
+    first = 2 if title else 1
+    files = {
+        "listed": ",".join(READ) + "\n" + table(FEED),
+        "padded": ",".join(READ + [""] * 9) + "\n" + table(FEED),
+        "two tables": table(READ) + table(FEED),
+        "few names, twice": ",".join(SOME) + "\n" + table(SOME[::-1]),
+    }
+    for name, text in files.items():
+        p.file(f"m/{name}.csv", title + text)
+    good = {"fewer": table(READ), "all": table(FEED), "more": table([*FEED, "new"])}
+    for name, text in good.items():
+        p.file(f"m/{name}.csv", title + text)
+    p.model("m", SELECT, file_format=CSV, header_columns=FEED, header_search=10)
+    p.run()
+    assert dict(p.rejects()) == {
+        f"{name}.csv": f"line {first} and line {first + (4 if name == 'two tables' else 1)} "
+        "could both be the header"
+        for name in files
+    }
+    assert p.q("select c1, c16, count(*) from @m group by all order by 1") == [
+        (f"id{i}", f"vin{i}", 3) for i in range(3)
+    ]
+
+
+def test_header_search_warns_of_a_small_table_above_the_header(p):
+    p.file("m/table.csv", "id,email\n1,x\n2,y\n" + table(FEED))
+    p.file("m/title.csv", "A report,by me\nof 2026\n" + table(FEED))
+    p.model("m", SELECT, file_format=CSV, header_columns=FEED, header_search=10)
+    p.run()
+    warnings = [x for x in p.output.splitlines() if "rows of a small table" in x]
+    assert len(warnings) == 1 and "table.csv, have 2 line(s) above the header" in warnings[0]
+    assert p.q("select count(*) from @m") == [(6,)]
+
+
 def test_a_compressed_file_needs_half_of_the_names_with_header_search(p):
     """It isn't searched, so nobody would notice the real header further down."""
     p.file("m/a.csv.gz", gzip.compress((ABOVE["legend"] + table(FEED)).encode()))
@@ -105,6 +145,23 @@ def test_a_gz_file_with_rows_that_are_not_utf8_loses_only_those(p, nl, end):
         f"{name}.csv.gz": ("load", 5 - len(places), len(places))
         for name, places in {**bad, "long": [0]}.items()
     }
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
+@pytest.mark.parametrize("nl", ["\n", "\r\n"])
+def test_a_changed_length_is_noticed_beside_lines_that_are_not_utf8(p, nl, encoding):
+    rows = [f"{i},name {i}" for i in range(50)]
+    text = nl.join(["id,name", f"0,{'x' * 100}\xe9\xff", *rows[1:]]) + nl
+    data = gzip.compress(text.encode(encoding="latin-1"))
+    p.file("m/good.csv.gz", data)
+    for change in (-3, 5):  # as if the reader had lost some of the text, or made some up
+        length = (len(text) + change).to_bytes(length=4, byteorder="little")
+        p.file(f"m/bad{change}.csv.gz", data[:-4] + length)
+    p.model("m", "s.id AS id, s.name AS name", file_format={**CSV, "encoding": encoding})
+    p.run()
+    ledger = p.ledger("m", "event, rows_loaded")
+    assert ledger.pop("good.csv.gz") == ("load", 49 if encoding == "utf-8" else 50)
+    assert [row[0] for row in ledger.values()] == ["reject", "reject"]
 
 
 def test_large_compressed_files_are_read_without_the_check(p):
